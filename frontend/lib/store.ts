@@ -1,3 +1,5 @@
+import crypto from 'crypto';
+
 export interface Candidate {
     id: number;
     secure_token?: string;
@@ -31,6 +33,7 @@ export interface AnswerItem {
 export interface SessionData {
     candidate: Candidate;
     otpCode: string;
+    otpExpiresAt?: number;
     questions: QuestionItem[];
     answers: AnswerItem[];
     currentQuestionIndex: number;
@@ -44,14 +47,14 @@ export interface SessionData {
 }
 
 export function generateOtpCode(): string {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+    return crypto.randomInt(100000, 1000000).toString();
 }
 
 // Global sessions map for serverless execution runtime
 const globalSessions: Record<number, SessionData> = {};
 const tokenSessions: Record<string, SessionData> = {};
 
-function createDefaultQuestions(name: string, position: string): QuestionItem[] {
+export function createDefaultQuestions(name: string, position: string): QuestionItem[] {
     return [
         {
             question_order: 1,
@@ -100,7 +103,7 @@ function createDefaultQuestions(name: string, position: string): QuestionItem[] 
 
 export function getSession(id: number): SessionData | undefined {
     if (globalSessions[id]) return globalSessions[id];
-    
+
     // Check if session is stored by token
     for (const token in tokenSessions) {
         if (tokenSessions[token].candidate.id === id) {
@@ -109,37 +112,12 @@ export function getSession(id: number): SessionData | undefined {
         }
     }
 
-    // Fallback candidate session
-    const candidateId = id || 1001;
-    const token = `ashvance_${candidateId}_token`;
-    const candidate: Candidate = {
-        id: candidateId,
-        secure_token: token,
-        name: 'Candidate',
-        mobile: '+919876543210',
-        email: 'candidate@ashvance.tech',
-        position: 'Software Engineer',
-        isVerified: false,
-        status: 'registered',
-        createdAt: new Date().toISOString(),
-    };
-
-    const fallbackSession: SessionData = {
-        candidate,
-        otpCode: '123456',
-        questions: createDefaultQuestions('Candidate', 'Software Engineer'),
-        answers: [],
-        currentQuestionIndex: 0,
-        status: 'registered',
-        warnings: { tabSwitchCount: 0, copyPasteCount: 0 },
-    };
-
-    globalSessions[candidateId] = fallbackSession;
-    tokenSessions[token] = fallbackSession;
-    return fallbackSession;
+    // Return undefined — caller must handle missing sessions gracefully.
+    // Do NOT create phantom sessions; real session data comes from the HMAC cookie.
+    return undefined;
 }
 
-export function getSessionByToken(token: string): SessionData {
+export function getSessionByToken(token: string): SessionData | undefined {
     if (tokenSessions[token]) return tokenSessions[token];
 
     // Check if matching candidate exists in globalSessions
@@ -150,33 +128,9 @@ export function getSessionByToken(token: string): SessionData {
         }
     }
 
-    // Generate valid session dynamically for this token
-    const id = Date.now();
-    const candidate: Candidate = {
-        id,
-        secure_token: token,
-        name: 'Candidate',
-        mobile: '+919876543210',
-        email: 'candidate@ashvance.tech',
-        position: 'Software Engineer',
-        isVerified: true,
-        status: 'verified',
-        createdAt: new Date().toISOString(),
-    };
-
-    const session: SessionData = {
-        candidate,
-        otpCode: '123456',
-        questions: createDefaultQuestions('Candidate', 'Software Engineer'),
-        answers: [],
-        currentQuestionIndex: 0,
-        status: 'verified',
-        warnings: { tabSwitchCount: 0, copyPasteCount: 0 },
-    };
-
-    tokenSessions[token] = session;
-    globalSessions[id] = session;
-    return session;
+    // Return undefined — caller must handle missing sessions gracefully.
+    // Real session data comes from the HMAC-signed cookie, not phantom fallbacks.
+    return undefined;
 }
 
 export function saveSession(session: SessionData): void {
@@ -212,7 +166,7 @@ export function createCandidateSession(
 
     const session: SessionData = {
         candidate,
-        otpCode: '123456',
+        otpCode: '',
         questions: createDefaultQuestions(candidate.name, candidate.position),
         answers: [],
         currentQuestionIndex: 0,

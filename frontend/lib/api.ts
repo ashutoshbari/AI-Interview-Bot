@@ -175,8 +175,10 @@ export async function playTTS(text: string): Promise<void> {
 }
 
 // Send OTP
-export async function sendOTP(candidateId: number, email?: string, name?: string): Promise<{ success: boolean; otp_sent: boolean; message: string; channels: string[] }> {
-    const response = await api.post(`/api/candidates/${candidateId}/send-otp`, { email, name }, { params: { email, name } });
+export async function sendOTP(candidateId: number, email?: string, name?: string, mobile?: string): Promise<{ success: boolean; otp_sent: boolean; message: string; channels: string[] }> {
+    const payload: Record<string, string | undefined> = { email, name };
+    if (mobile) payload.mobile = mobile;
+    const response = await api.post(`/api/candidates/${candidateId}/send-otp`, payload, { params: { email, name } });
     return response.data;
 }
 
@@ -226,6 +228,12 @@ export interface CandidateTokenInfo {
 
 export async function getCandidateByToken(token: string): Promise<CandidateTokenInfo> {
     const response = await api.get<CandidateTokenInfo>(`/api/candidates/token/${token}`);
+    return response.data;
+}
+
+export async function sendOTPByToken(token: string, email?: string, name?: string): Promise<{ success: boolean; otp_sent: boolean; message: string; channels: string[] }> {
+    const payload: Record<string, string | undefined> = { email, name };
+    const response = await api.post(`/api/candidates/token/${token}/send-otp`, payload, { params: { email, name } });
     return response.data;
 }
 

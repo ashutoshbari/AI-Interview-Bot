@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     # Frontend URL (for CORS)
     NEXT_PUBLIC_API_URL: str = "http://localhost:3000"
 
-    # ── Email (SMTP) ──────────────────────────────────────────────────────────
+    # ── Email (SMTP & HTTP Providers) ─────────────────────────────────────────
     # Interviewer/HR email — receives alerts when candidates start/finish/abandon
     INTERVIEWER_EMAIL: str = ""
 
@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     MAIL_SSL_TLS: bool = False
     USE_CREDENTIALS: bool = True
     VALIDATE_CERTS: bool = True
+
+    # Optional HTTPS Email APIs (for platforms like Render Free Tier that block SMTP ports)
+    RESEND_API_KEY: str = ""
+    BREVO_API_KEY: str = ""
 
     # ── OTP Settings ──────────────────────────────────────────────────────────
     OTP_EXPIRY_MINUTES: int = 10

@@ -4,7 +4,8 @@ import json
 import logging
 import aiofiles
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, BackgroundTasks, Body, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -12,7 +13,7 @@ from app.database import get_db
 from app.models.candidate import Candidate
 from app.models.interview import Interview
 from app.schemas.candidate import CandidateResponse
-from app.schemas.otp import OTPSendResponse, OTPVerifyRequest, OTPVerifyResponse, WarningRequest, WarningResponse
+from app.schemas.otp import OTPSendRequest, OTPSendResponse, OTPVerifyRequest, OTPVerifyResponse, WarningRequest, WarningResponse
 from app.services.resume_parser import extract_resume_text
 from app.services.email_service import email_manager
 from app.services.otp_service import otp_service
@@ -188,25 +189,67 @@ async def get_candidate_status(candidate_id: int, db: AsyncSession = Depends(get
     return {"status": candidate.status, "name": candidate.name, "is_verified": getattr(candidate, "is_verified", False)}
 
 
+async def _dispatch_candidate_otp(
+    candidate: Candidate,
+    db: AsyncSession,
+    payload: Optional[OTPSendRequest] = None,
+    email: Optional[str] = None,
+    name: Optional[str] = None,
+    mobile: Optional[str] = None,
+) -> OTPSendResponse:
+    """Sync optional contact overrides onto candidate and dispatch OTP."""
+    target_email = ((payload.email if payload else None) or email or "").strip()
+    target_name = ((payload.name if payload else None) or name or "").strip()
+    target_mobile = ((payload.mobile if payload else None) or mobile or "").strip()
+
+    updated = False
+    if target_email and "@" in target_email and candidate.email != target_email:
+        candidate.email = target_email
+        updated = True
+    if target_name and len(target_name) >= 2 and candidate.name != target_name:
+        candidate.name = target_name
+        updated = True
+    if target_mobile and candidate.mobile != target_mobile:
+        candidate.mobile = target_mobile
+        updated = True
+    if updated:
+        await db.commit()
+        await db.refresh(candidate)
+
+    try:
+        channels = await otp_service.create_and_send_otp(candidate, db)
+        return OTPSendResponse(
+            success=True,
+            otp_sent=True,
+            message=f"OTP sent via {', '.join(channels)}",
+            channels=channels,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=429, detail=str(e))
+    except RuntimeError as e:
+        logger.error(f"[OTP] Provider failure for candidate {candidate.id}: {e}")
+        raise HTTPException(status_code=502, detail=str(e))
+    except Exception as e:
+        logger.error(f"Failed to send OTP for candidate {candidate.id}: {e}")
+        raise HTTPException(status_code=500, detail="Unable to send the verification email right now.")
+
+
 @router.post("/{candidate_id}/send-otp", response_model=OTPSendResponse)
-async def send_otp(candidate_id: int, db: AsyncSession = Depends(get_db)):
+async def send_otp(
+    candidate_id: int,
+    payload: Optional[OTPSendRequest] = Body(default=None),
+    email: Optional[str] = Query(default=None),
+    name: Optional[str] = Query(default=None),
+    mobile: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
     """Generate and send OTP via available channels (Email/SMS)."""
     result = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
     candidate = result.scalar_one_or_none()
     if not candidate:
         raise HTTPException(status_code=404, detail="Candidate not found")
-        
-    try:
-        channels = await otp_service.create_and_send_otp(candidate, db)
-        return OTPSendResponse(message="OTP sent successfully", channels=channels)
-    except ValueError as e:
-        raise HTTPException(status_code=429, detail=str(e))
-    except RuntimeError as e:
-        logger.error(f"[OTP] Provider failure for candidate {candidate_id}: {e}")
-        raise HTTPException(status_code=502, detail=str(e))
-    except Exception as e:
-        logger.error(f"Failed to send OTP for candidate {candidate_id}: {e}")
-        raise HTTPException(status_code=500, detail="Unable to send the verification email right now.")
+
+    return await _dispatch_candidate_otp(candidate, db, payload=payload, email=email, name=name, mobile=mobile)
 
 
 @router.post("/{candidate_id}/verify-otp", response_model=OTPVerifyResponse)
@@ -287,6 +330,24 @@ async def get_candidate_by_token(token: str, db: AsyncSession = Depends(get_db))
         "is_completed": candidate.status == "COMPLETED",
         "created_at": candidate.created_at,
     }
+
+
+@router.post("/token/{token}/send-otp", response_model=OTPSendResponse)
+async def send_otp_by_token(
+    token: str,
+    payload: Optional[OTPSendRequest] = Body(default=None),
+    email: Optional[str] = Query(default=None),
+    name: Optional[str] = Query(default=None),
+    mobile: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Generate and send OTP directly via the candidate's secure token."""
+    result = await db.execute(select(Candidate).where(Candidate.secure_token == token))
+    candidate = result.scalar_one_or_none()
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Interview link not found")
+
+    return await _dispatch_candidate_otp(candidate, db, payload=payload, email=email, name=name, mobile=mobile)
 
 
 @router.post("/token/{token}/verify-otp")

@@ -5,6 +5,7 @@ import { useRouter, useParams } from 'next/navigation';
 import Image from 'next/image';
 import {
   getCandidateByToken,
+  sendOTPByToken,
   verifyOTPByToken,
   getQuestionsByToken,
   submitAnswerByToken,
@@ -61,8 +62,11 @@ export default function TokenInterviewPage() {
   // ── OTP State (if token requires verification) ──────────────────────────────
   const [otpDigits, setOtpDigits] = useState<string[]>(Array(6).fill(''));
   const [otpError, setOtpError] = useState('');
+  const [otpStatusMsg, setOtpStatusMsg] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
   const [otpLoading, setOtpLoading] = useState(false);
   const otpInputRefs = useRef<(HTMLInputElement | null)[]>([]);
+  const otpAutoSentRef = useRef(false);
 
   // ── Core Interview State ────────────────────────────────────────────────────
   const [question, setQuestion] = useState<Question | null>(null);
@@ -140,6 +144,23 @@ export default function TokenInterviewPage() {
           setTokenStatus('completed');
         } else if (!info.is_verified) {
           setTokenStatus('otp_required');
+          if (!otpAutoSentRef.current) {
+            otpAutoSentRef.current = true;
+            sendOTPByToken(token, info.email, info.name)
+              .then((res) => {
+                setOtpStatusMsg(res?.message || 'Verification code sent to your email.');
+                setOtpCooldown(60);
+              })
+              .catch((otpErr: any) => {
+                const status = otpErr?.response?.status;
+                if (status === 429) {
+                  setOtpCooldown(60);
+                  setOtpStatusMsg('A verification code was recently sent. Please check your inbox.');
+                } else {
+                  setOtpError(otpErr?.response?.data?.detail || 'Could not send verification code. Click Resend to try again.');
+                }
+              });
+          }
         } else {
           setTokenStatus('valid');
         }
@@ -443,6 +464,24 @@ export default function TokenInterviewPage() {
     }
   };
 
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const t = setTimeout(() => setOtpCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [otpCooldown]);
+
+  const handleResendTokenOtp = async () => {
+    if (otpCooldown > 0 || otpLoading) return;
+    setOtpError('');
+    try {
+      const res = await sendOTPByToken(token, candidateInfo?.email, candidateInfo?.name);
+      setOtpStatusMsg(res?.message || 'A fresh 6-digit verification code has been sent.');
+      setOtpCooldown(60);
+    } catch (err: any) {
+      setOtpError(err?.response?.data?.detail || 'Failed to send verification code. Please try again.');
+    }
+  };
+
   const verifyOtpCode = async (code: string) => {
     if (otpLoading || code.length !== 6) return;
     setOtpLoading(true);
@@ -573,6 +612,12 @@ export default function TokenInterviewPage() {
             </div>
           )}
 
+          {otpStatusMsg && !otpError && (
+            <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3 text-emerald-500 text-xs font-medium">
+              {otpStatusMsg}
+            </div>
+          )}
+
           <div className="flex justify-center gap-2">
             {otpDigits.map((digit, i) => (
               <input
@@ -597,13 +642,16 @@ export default function TokenInterviewPage() {
           </button>
 
           <button
-            onClick={() => {
-              setOtpDigits(['1', '2', '3', '4', '5', '6']);
-              verifyOtpCode('123456');
-            }}
-            className="text-xs text-[var(--secondary)] hover:underline block mx-auto font-medium"
+            type="button"
+            onClick={handleResendTokenOtp}
+            disabled={otpCooldown > 0 || otpLoading}
+            className={`text-xs block mx-auto font-medium ${
+              otpCooldown > 0
+                ? 'text-[var(--text-muted)] cursor-not-allowed'
+                : 'text-[var(--secondary)] hover:underline'
+            }`}
           >
-            ⚡ Test Auto-Fill (123456)
+            {otpCooldown > 0 ? `Resend Code in ${otpCooldown}s` : 'Resend Verification Code'}
           </button>
         </div>
       </div>

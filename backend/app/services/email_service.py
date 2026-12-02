@@ -6,11 +6,14 @@ Includes strict SMTP provider verification, structured observability, and health
 
 import logging
 import smtplib
+import socket
 import asyncio
 import time
+import httpx
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.application import MIMEApplication
+from email.utils import formatdate, make_msgid
 from typing import Optional, Dict, Any, Tuple
 
 from app.config import settings
@@ -18,19 +21,144 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
+def _is_http_email_configured() -> bool:
+    """Return True if an HTTPS email API provider (Resend or Brevo) is configured."""
+    resend_key = (getattr(settings, "RESEND_API_KEY", "") or "").strip()
+    brevo_key = (getattr(settings, "BREVO_API_KEY", "") or "").strip()
+    return bool(
+        (resend_key and not resend_key.lower().startswith("your_"))
+        or (brevo_key and not brevo_key.lower().startswith("your_"))
+    )
+
+
 def _is_email_configured() -> bool:
-    """Return True only if real SMTP credentials have been configured."""
+    """Return True only if real SMTP credentials or HTTP email API keys have been configured."""
+    if _is_http_email_configured():
+        return True
     placeholder_keywords = {"your_gmail", "your_16_char", "your_email", "example.com", "yourcompany.com"}
     username = (settings.MAIL_USERNAME or "").lower()
-    return bool(username) and not any(k in username for k in placeholder_keywords)
+    password = (settings.MAIL_PASSWORD or "").lower()
+    return (
+        bool(username)
+        and bool(password)
+        and not any(k in username for k in placeholder_keywords)
+        and not any(k in password for k in placeholder_keywords)
+    )
+
+
+def _resolve_ipv4_host(host: str, port: int) -> str:
+    """Resolve an IPv4 address for SMTP hosts to avoid IPv6 unreachable errors in containers."""
+    try:
+        infos = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+        if infos:
+            return infos[0][4][0]
+    except Exception:
+        pass
+    return host
+
+
+def _connect_smtp_and_login(timeout_sec: int = 10):
+    """
+    Open an authenticated SMTP connection trying configured port first,
+    then falling back between 587 (STARTTLS) and 465 (SMTP_SSL) with IPv4 fallback.
+    """
+    ports_to_try = [int(settings.MAIL_PORT or 587)]
+    for alt_port in (465, 587):
+        if alt_port not in ports_to_try:
+            ports_to_try.append(alt_port)
+
+    last_exc: Optional[Exception] = None
+    for port in ports_to_try:
+        for host_target in (settings.MAIL_SERVER, _resolve_ipv4_host(settings.MAIL_SERVER, port)):
+            try:
+                if port == 465:
+                    server = smtplib.SMTP_SSL(host_target, port, timeout=timeout_sec)
+                    server.ehlo()
+                else:
+                    server = smtplib.SMTP(host_target, port, timeout=timeout_sec)
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                server.login(settings.MAIL_USERNAME, settings.MAIL_PASSWORD)
+                return server
+            except smtplib.SMTPAuthenticationError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                continue
+    if last_exc:
+        raise last_exc
+    raise OSError("Unable to establish SMTP connection.")
+
+
+def _send_via_http_api(
+    to: str,
+    subject: str,
+    html_body: str,
+    text_body: Optional[str] = None,
+) -> Optional[Tuple[bool, str]]:
+    """Send email over HTTPS (port 443) via Resend or Brevo if configured."""
+    resend_key = (getattr(settings, "RESEND_API_KEY", "") or "").strip()
+    if resend_key and not resend_key.lower().startswith("your_"):
+        from_addr = settings.MAIL_FROM or "onboarding@resend.dev"
+        try:
+            resp = httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+                json={
+                    "from": f"ASHVANCE TECH <{from_addr}>",
+                    "to": [to],
+                    "subject": subject,
+                    "html": html_body,
+                    "text": text_body or "",
+                },
+                timeout=15.0,
+            )
+            if 200 <= resp.status_code < 300:
+                return True, f"Resend accepted ({resp.status_code})"
+            return False, f"Resend API error {resp.status_code}: {resp.text[:160]}"
+        except Exception as exc:
+            return False, f"Resend API failure: {type(exc).__name__}"
+
+    brevo_key = (getattr(settings, "BREVO_API_KEY", "") or "").strip()
+    if brevo_key and not brevo_key.lower().startswith("your_"):
+        from_addr = settings.MAIL_FROM or settings.MAIL_USERNAME
+        try:
+            resp = httpx.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={"api-key": brevo_key, "Content-Type": "application/json"},
+                json={
+                    "sender": {"name": "ASHVANCE TECH", "email": from_addr},
+                    "to": [{"email": to}],
+                    "subject": subject,
+                    "htmlContent": html_body,
+                    "textContent": text_body or "",
+                },
+                timeout=15.0,
+            )
+            if 200 <= resp.status_code < 300:
+                return True, f"Brevo accepted ({resp.status_code})"
+            return False, f"Brevo API error {resp.status_code}: {resp.text[:160]}"
+        except Exception as exc:
+            return False, f"Brevo API failure: {type(exc).__name__}"
+
+    return None
 
 
 def check_smtp_health() -> Dict[str, str]:
     """
-    Perform a safe SMTP health check:
-    DNS resolution -> TCP connection -> STARTTLS handshake -> authentication.
+    Perform a safe email health check:
+    Checks HTTPS API configuration or performs DNS -> TCP -> TLS -> SMTP auth.
     Does NOT send an actual email. Never exposes secrets.
     """
+    if _is_http_email_configured():
+        return {
+            "service": "email",
+            "smtp_connection": "http_api",
+            "authentication": "ok",
+            "status": "ready"
+        }
+
     if not _is_email_configured():
         return {
             "service": "email",
@@ -40,11 +168,7 @@ def check_smtp_health() -> Dict[str, str]:
         }
 
     try:
-        with smtplib.SMTP(settings.MAIL_SERVER, settings.MAIL_PORT, timeout=10) as server:
-            server.ehlo()
-            server.starttls()
-            server.ehlo()
-            server.login(settings.MAIL_USERNAME, settings.MAIL_PASSWORD)
+        with _connect_smtp_and_login(timeout_sec=10):
             return {
                 "service": "email",
                 "smtp_connection": "ok",
@@ -78,22 +202,31 @@ def _send_email_sync(
     attachment_filename: Optional[str] = None
 ) -> Tuple[bool, str]:
     """
-    Send an email via SMTP synchronously with comprehensive error diagnostics.
+    Send an email via HTTP API (if configured) or SMTP synchronously with diagnostics.
     Returns (success: bool, response_detail: str).
     """
     if not _is_email_configured():
-        logger.warning(f"[OTP_EMAIL] SMTP not configured. Missing or placeholder credentials.")
+        logger.warning("[OTP_EMAIL] Email provider not configured. Missing or placeholder credentials.")
         return False, "Production email configuration is incomplete."
 
     start_time = time.time()
     domain = to.split("@")[-1] if "@" in to else "unknown"
+
+    if not attachment_bytes:
+        http_res = _send_via_http_api(to=to, subject=subject, html_body=html_body, text_body=text_body)
+        if http_res is not None:
+            return http_res
+
     logger.info(f"[OTP_EMAIL] send_started=true target_domain={domain} provider=smtp")
 
     try:
+        from_addr = settings.MAIL_FROM or settings.MAIL_USERNAME
         msg = MIMEMultipart("mixed")
         msg["Subject"] = subject
-        msg["From"] = f"ASHVANCE TECH <{settings.MAIL_FROM}>"
+        msg["From"] = f"ASHVANCE TECH <{from_addr}>"
         msg["To"] = to
+        msg["Date"] = formatdate(localtime=True)
+        msg["Message-ID"] = make_msgid(domain="ashvance.tech")
 
         alt_part = MIMEMultipart("alternative")
         if text_body:
@@ -106,12 +239,8 @@ def _send_email_sync(
             pdf_part.add_header("Content-Disposition", "attachment", filename=attachment_filename)
             msg.attach(pdf_part)
 
-        with smtplib.SMTP(settings.MAIL_SERVER, settings.MAIL_PORT, timeout=15) as server:
-            server.ehlo()
-            server.starttls()
-            server.ehlo()
-            server.login(settings.MAIL_USERNAME, settings.MAIL_PASSWORD)
-            refused = server.sendmail(settings.MAIL_FROM, [to], msg.as_string())
+        with _connect_smtp_and_login(timeout_sec=12) as server:
+            refused = server.sendmail(from_addr, [to], msg.as_string())
 
         duration = round(time.time() - start_time, 2)
         if refused:
@@ -162,7 +291,7 @@ Your verification code for the Smart Interview AI interview platform is:
 
 {otp_code}
 
-This code is valid for 5 minutes.
+This code is valid for {settings.OTP_EXPIRY_MINUTES} minutes.
 
 For security reasons, do not share this verification code with anyone.
 
@@ -213,7 +342,7 @@ This is an automated email. Please do not reply.
                   {digits_html}
                 </div>
                 <div style="display:inline-block;background:rgba(245,158,11,0.15);border:1px solid rgba(245,158,11,0.3);border-radius:20px;padding:4px 14px;">
-                  <span style="color:#FBBF24;font-size:12px;font-weight:600;">Valid for 5 minutes</span>
+                  <span style="color:#FBBF24;font-size:12px;font-weight:600;">Valid for {settings.OTP_EXPIRY_MINUTES} minutes</span>
                 </div>
               </div>
               <p style="margin:0 0 20px;color:#94A3B8;font-size:13px;line-height:1.5;">

@@ -1,7 +1,16 @@
+from typing import Optional
 from pydantic import BaseModel, Field
 
 
+class OTPSendRequest(BaseModel):
+    email: Optional[str] = None
+    name: Optional[str] = None
+    mobile: Optional[str] = None
+
+
 class OTPSendResponse(BaseModel):
+    success: bool = True
+    otp_sent: bool = True
     message: str
     channels: list[str]
 

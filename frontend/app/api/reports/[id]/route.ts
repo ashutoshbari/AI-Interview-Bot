@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server';
-import { getSession } from '@/lib/store';
+import { resolveSessionFromRequest } from '@/lib/sessionCookie';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(
     request: Request,
     { params }: { params: { id: string } }
 ) {
     const candidateId = Number(params.id);
-    const session = getSession(candidateId);
+    const { session } = resolveSessionFromRequest(request, { candidateId });
 
     const name = session?.candidate?.name || 'Candidate';
     const position = session?.candidate?.position || 'Software Engineer';

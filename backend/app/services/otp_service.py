@@ -35,18 +35,29 @@ class OTPService:
 
     @staticmethod
     def send_otp_sms(mobile: str, otp_code: str) -> bool:
-        """Send OTP via SMS using Twilio (if configured)."""
-        if not settings.TWILIO_ACCOUNT_SID or not settings.TWILIO_AUTH_TOKEN or "your" in settings.TWILIO_ACCOUNT_SID:
-            logger.info(f"[DEV] Twilio not configured. SMS OTP for {mobile} is: {otp_code}")
-            return True
-            
+        """Send OTP via SMS using Twilio. Returns False if Twilio is not configured."""
+        sid = (settings.TWILIO_ACCOUNT_SID or "").strip()
+        token = (settings.TWILIO_AUTH_TOKEN or "").strip()
+        from_num = (settings.TWILIO_FROM_NUMBER or "").strip()
+
+        if (
+            not sid
+            or not token
+            or not from_num
+            or "your" in sid.lower()
+            or "your" in token.lower()
+            or "your" in from_num.lower()
+        ):
+            logger.warning(f"[OTP_SMS] Twilio not configured; skipping SMS dispatch for {mobile}")
+            return False
+
         try:
             from twilio.rest import Client
-            client = Client(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN)
-            
+            client = Client(sid, token)
+
             message = client.messages.create(
                 body=f"ASHVANCE TECH verification code: {otp_code}. Valid for {settings.OTP_EXPIRY_MINUTES} mins for Smart Interview AI.",
-                from_=settings.TWILIO_FROM_NUMBER,
+                from_=from_num,
                 to=mobile
             )
             logger.info(f"Twilio SMS sent to {mobile}, SID: {message.sid}")
@@ -57,53 +68,29 @@ class OTPService:
 
     @staticmethod
     async def create_and_send_otp(candidate: Candidate, db: AsyncSession) -> list[str]:
-        """Generate, save, and dispatch OTP asynchronously without blocking."""
+        """Generate, dispatch, and persist OTP without locking out on failed sends."""
         now = datetime.datetime.now(datetime.timezone.utc)
         recent_cutoff = now - datetime.timedelta(seconds=settings.OTP_RESEND_COOLDOWN_SECONDS)
-        
-        # Check if candidate requested OTP too recently
-        result = await db.execute(
-            select(OTPVerification)
-            .where(
-                and_(
-                    OTPVerification.candidate_id == candidate.id,
-                    OTPVerification.created_at >= recent_cutoff
-                )
-            )
-        )
-        if result.scalars().first():
-            raise ValueError(f"Please wait {settings.OTP_RESEND_COOLDOWN_SECONDS} seconds before requesting a new OTP.")
 
-        # Invalidate old unused OTPs
-        old_otps_result = await db.execute(
+        # Check if candidate had an OTP successfully sent too recently (normalize naive SQLite timestamps)
+        latest_result = await db.execute(
             select(OTPVerification)
-            .where(
-                and_(
-                    OTPVerification.candidate_id == candidate.id,
-                    OTPVerification.is_used == False
-                )
-            )
+            .where(OTPVerification.candidate_id == candidate.id)
+            .order_by(OTPVerification.created_at.desc())
         )
-        for old_otp in old_otps_result.scalars().all():
-            old_otp.is_used = True
-            
+        latest_otp = latest_result.scalars().first()
+        if latest_otp and latest_otp.created_at is not None:
+            created_at = latest_otp.created_at
+            if created_at.tzinfo is None:
+                created_at = created_at.replace(tzinfo=datetime.timezone.utc)
+            if created_at >= recent_cutoff:
+                remaining = max(1, int((created_at - recent_cutoff).total_seconds()))
+                raise ValueError(f"Please wait {remaining} seconds before requesting a new OTP.")
+
         # Generate fresh OTP (value is never logged — security compliance)
         otp_code = OTPService.generate_otp()
         logger.info(f"[OTP] Generated secure OTP for candidate {candidate.id} ({candidate.name}) — value suppressed")
-        
-        # Expiry timestamp
-        expires_at = now + datetime.timedelta(minutes=settings.OTP_EXPIRY_MINUTES)
-        
-        # Save to database
-        new_otp = OTPVerification(
-            candidate_id=candidate.id,
-            otp_code=otp_code,
-            channel="email" if candidate.email else "sms",
-            expires_at=expires_at
-        )
-        db.add(new_otp)
-        await db.commit()
-        
+
         channels_sent = []
         email_err = None
 
@@ -126,6 +113,31 @@ class OTPService:
 
         if not channels_sent:
             raise RuntimeError(email_err or "Unable to send the verification email right now.")
+
+        # Invalidate old unused OTPs only after at least one channel succeeded
+        old_otps_result = await db.execute(
+            select(OTPVerification)
+            .where(
+                and_(
+                    OTPVerification.candidate_id == candidate.id,
+                    OTPVerification.is_used == False
+                )
+            )
+        )
+        for old_otp in old_otps_result.scalars().all():
+            old_otp.is_used = True
+
+        # Persist fresh OTP with explicit UTC timestamps
+        expires_at = now + datetime.timedelta(minutes=settings.OTP_EXPIRY_MINUTES)
+        new_otp = OTPVerification(
+            candidate_id=candidate.id,
+            otp_code=otp_code,
+            channel=channels_sent[0],
+            expires_at=expires_at,
+            created_at=now,
+        )
+        db.add(new_otp)
+        await db.commit()
 
         return channels_sent
 

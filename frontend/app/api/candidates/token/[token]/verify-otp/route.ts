@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getSessionByToken, saveSession } from '@/lib/store';
+import { resolveSessionFromRequest } from '@/lib/sessionCookie';
+import { handleVerifyOtp } from '@/lib/otpHandler';
 
 export async function POST(
     request: Request,
@@ -7,33 +8,12 @@ export async function POST(
 ) {
     try {
         const token = params.token;
-        const body = await request.json();
-        const otpCode = String(body.otp_code || '').trim();
-
         if (!token) {
             return NextResponse.json({ detail: 'Token required' }, { status: 400 });
         }
 
-        const session = getSessionByToken(token);
-
-        // Verification check
-        if (otpCode.length === 6) {
-            session.candidate.isVerified = true;
-            session.candidate.status = 'verified';
-            session.status = 'verified';
-            saveSession(session);
-
-            return NextResponse.json({
-                verified: true,
-                message: 'Identity verified successfully',
-                candidate_id: session.candidate.id,
-            });
-        }
-
-        return NextResponse.json(
-            { verified: false, message: 'Invalid 6-digit verification code.' },
-            { status: 400 }
-        );
+        const { session, otpRecord } = resolveSessionFromRequest(request, { token });
+        return await handleVerifyOtp(request, session, otpRecord, true);
     } catch (e: any) {
         return NextResponse.json({ detail: e?.message || 'Verification failed' }, { status: 500 });
     }

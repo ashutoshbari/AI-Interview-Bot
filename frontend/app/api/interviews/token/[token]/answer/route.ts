@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getSessionByToken, saveSession } from '@/lib/store';
+import { saveSession } from '@/lib/store';
+import { resolveSessionFromRequest, attachSessionCookies } from '@/lib/sessionCookie';
 
 export async function POST(
     request: Request,
@@ -8,7 +9,7 @@ export async function POST(
     try {
         const token = params.token;
         const { question_order, answer } = await request.json();
-        const session = getSessionByToken(token);
+        const { session } = resolveSessionFromRequest(request, { token });
 
         const answerLength = (answer || '').trim().length;
         let technicalScore = 75;
@@ -31,7 +32,8 @@ export async function POST(
             feedback = 'Answer was concise. Adding more implementation details and architectural trade-offs will improve your score.';
         }
 
-        session.answers.push({
+        const existingIdx = session.answers.findIndex((a) => a.question_order === question_order);
+        const item = {
             question_order,
             answer: answer || '',
             technical_score: technicalScore,
@@ -39,7 +41,12 @@ export async function POST(
             depth_score: depthScore,
             communication_score: communicationScore,
             feedback,
-        });
+        };
+        if (existingIdx >= 0) {
+            session.answers[existingIdx] = item;
+        } else {
+            session.answers.push(item);
+        }
 
         const nextIndex = session.answers.length;
         const nextQuestion = session.questions[nextIndex] || undefined;
@@ -47,10 +54,11 @@ export async function POST(
 
         if (interviewComplete) {
             session.status = 'completed';
+            session.candidate.status = 'completed';
         }
         saveSession(session);
 
-        return NextResponse.json({
+        const res = NextResponse.json({
             technical_score: technicalScore,
             clarity_score: clarityScore,
             depth_score: depthScore,
@@ -59,6 +67,7 @@ export async function POST(
             next_question: nextQuestion,
             interview_complete: interviewComplete,
         });
+        return attachSessionCookies(res, session);
     } catch (e: any) {
         return NextResponse.json({ detail: e?.message || 'Error processing response' }, { status: 500 });
     }

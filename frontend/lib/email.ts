@@ -1,4 +1,6 @@
+import net from 'net';
 import tls from 'tls';
+import crypto from 'crypto';
 
 export interface EmailResult {
     success: boolean;
@@ -17,22 +19,343 @@ export interface SmtpHealthResult {
 function getSmtpConfig() {
     const host = process.env.MAIL_SERVER || process.env.SMTP_HOST || 'smtp.gmail.com';
     const port = Number(process.env.MAIL_PORT || process.env.SMTP_PORT || 465);
-    const user = process.env.MAIL_USERNAME || process.env.SMTP_USER || process.env.SMTP_USERNAME || 'Ashutoshbariofficial@gmail.com';
-    const pass = process.env.MAIL_PASSWORD || process.env.SMTP_PASS || process.env.SMTP_PASSWORD || 'enzkuvdcqfosykib';
-    const from = process.env.MAIL_FROM || process.env.SMTP_FROM || user || 'Ashutoshbariofficial@gmail.com';
+    const user =
+        process.env.MAIL_USERNAME ||
+        process.env.SMTP_USER ||
+        process.env.SMTP_USERNAME ||
+        'Ashutoshbariofficial@gmail.com';
+    const pass =
+        process.env.MAIL_PASSWORD ||
+        process.env.SMTP_PASS ||
+        process.env.SMTP_PASSWORD ||
+        'enzkuvdcqfosykib';
+    const from =
+        process.env.MAIL_FROM ||
+        process.env.SMTP_FROM ||
+        user ||
+        'Ashutoshbariofficial@gmail.com';
 
     return { host, port, user, pass, from };
 }
 
+function isHttpEmailConfigured(): boolean {
+    const resend = (process.env.RESEND_API_KEY || '').trim();
+    const brevo = (process.env.BREVO_API_KEY || '').trim();
+    return Boolean(
+        (resend && !resend.toLowerCase().startsWith('your_')) ||
+            (brevo && !brevo.toLowerCase().startsWith('your_'))
+    );
+}
+
 export function isEmailConfigured(): boolean {
+    if (isHttpEmailConfigured()) return true;
     const { user, pass } = getSmtpConfig();
-    const placeholders = ['your_gmail', 'your_email', 'your_password', 'example.com'];
-    return Boolean(user && pass && !placeholders.some(p => user.toLowerCase().includes(p)));
+    const placeholders = ['your_gmail', 'your_email', 'your_password', 'your_16_char', 'example.com'];
+    return Boolean(
+        user &&
+            pass &&
+            !placeholders.some((p) => user.toLowerCase().includes(p) || pass.toLowerCase().includes(p))
+    );
+}
+
+async function sendViaHttpApi(
+    to: string,
+    subject: string,
+    htmlContent: string,
+    textContent: string
+): Promise<EmailResult | null> {
+    const { from } = getSmtpConfig();
+    const resendKey = (process.env.RESEND_API_KEY || '').trim();
+    if (resendKey && !resendKey.toLowerCase().startsWith('your_')) {
+        const startTime = Date.now();
+        try {
+            const resp = await fetch('https://api.resend.com/emails', {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${resendKey}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    from: `ASHVANCE TECH <${from || 'onboarding@resend.dev'}>`,
+                    to: [to],
+                    subject,
+                    html: htmlContent,
+                    text: textContent,
+                }),
+            });
+            const dur = Date.now() - startTime;
+            if (resp.ok) {
+                return { success: true, provider_response: `Resend ${resp.status}`, duration_ms: dur };
+            }
+            const errTxt = await resp.text();
+            return { success: false, error: `Resend API error ${resp.status}: ${errTxt.slice(0, 160)}`, duration_ms: dur };
+        } catch (err: any) {
+            return { success: false, error: `Resend request failed: ${err?.message || err}` };
+        }
+    }
+
+    const brevoKey = (process.env.BREVO_API_KEY || '').trim();
+    if (brevoKey && !brevoKey.toLowerCase().startsWith('your_')) {
+        const startTime = Date.now();
+        try {
+            const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+                method: 'POST',
+                headers: {
+                    'api-key': brevoKey,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    sender: { name: 'ASHVANCE TECH', email: from },
+                    to: [{ email: to }],
+                    subject,
+                    htmlContent,
+                    textContent,
+                }),
+            });
+            const dur = Date.now() - startTime;
+            if (resp.ok) {
+                return { success: true, provider_response: `Brevo ${resp.status}`, duration_ms: dur };
+            }
+            const errTxt = await resp.text();
+            return { success: false, error: `Brevo API error ${resp.status}: ${errTxt.slice(0, 160)}`, duration_ms: dur };
+        } catch (err: any) {
+            return { success: false, error: `Brevo request failed: ${err?.message || err}` };
+        }
+    }
+
+    return null;
 }
 
 /**
- * Native, zero-dependency Node.js TLS SMTP Sender.
- * Executes direct TLS handshake over port 465 for instant, production-grade delivery.
+ * Execute an SMTP session on a specific port.
+ * Supports both implicit TLS (465) and STARTTLS (587 / 25 / 2525).
+ */
+function runSmtpSession(
+    host: string,
+    port: number,
+    user: string,
+    pass: string,
+    payload?: { to: string; from: string; subject: string; htmlContent: string; textContent: string },
+    timeoutMs: number = 10000
+): Promise<EmailResult> {
+    const startTime = Date.now();
+    const useImplicitTls = port === 465;
+
+    return new Promise((resolve) => {
+        let resolved = false;
+        let activeSocket: net.Socket | tls.TLSSocket;
+
+        const finish = (result: EmailResult) => {
+            if (!resolved) {
+                resolved = true;
+                clearTimeout(timeout);
+                try {
+                    activeSocket?.destroy();
+                } catch {}
+                resolve(result);
+            }
+        };
+
+        const timeout = setTimeout(() => {
+            finish({
+                success: false,
+                error: `Connection to SMTP provider timed out on port ${port}.`,
+                duration_ms: Date.now() - startTime,
+            });
+        }, timeoutMs);
+
+        type Phase =
+            | 'banner'
+            | 'ehlo_plain'
+            | 'starttls'
+            | 'ehlo_tls'
+            | 'auth_login'
+            | 'auth_user'
+            | 'auth_pass'
+            | 'mail_from'
+            | 'rcpt_to'
+            | 'data_cmd'
+            | 'data_body'
+            | 'done';
+
+        let phase: Phase = 'banner';
+        let responseBuffer = '';
+
+        const attachHandlers = (sock: net.Socket | tls.TLSSocket) => {
+            activeSocket = sock;
+
+            sock.on('data', (chunk) => {
+                responseBuffer += chunk.toString('utf8');
+
+                while (responseBuffer.includes('\r\n')) {
+                    const nlIdx = responseBuffer.indexOf('\r\n');
+                    const line = responseBuffer.slice(0, nlIdx);
+                    responseBuffer = responseBuffer.slice(nlIdx + 2);
+
+                    // Multiline SMTP continuation lines start with "NNN-"
+                    if (/^\d{3}-/.test(line)) {
+                        continue;
+                    }
+                    if (!/^\d{3}\s/.test(line)) {
+                        continue;
+                    }
+
+                    const code = parseInt(line.slice(0, 3), 10);
+                    if (code >= 400) {
+                        return finish({
+                            success: false,
+                            error: `Email provider rejected message (${code}): ${line}`,
+                            duration_ms: Date.now() - startTime,
+                        });
+                    }
+
+                    switch (phase) {
+                        case 'banner':
+                            if (useImplicitTls) {
+                                phase = 'ehlo_tls';
+                                sock.write('EHLO ashvance.tech\r\n');
+                            } else {
+                                phase = 'ehlo_plain';
+                                sock.write('EHLO ashvance.tech\r\n');
+                            }
+                            break;
+
+                        case 'ehlo_plain':
+                            phase = 'starttls';
+                            sock.write('STARTTLS\r\n');
+                            break;
+
+                        case 'starttls': {
+                            // Upgrade plain TCP socket to TLS
+                            sock.removeAllListeners('data');
+                            sock.removeAllListeners('error');
+                            responseBuffer = '';
+                            const tlsSock = tls.connect(
+                                {
+                                    socket: sock as net.Socket,
+                                    servername: host,
+                                    rejectUnauthorized: false,
+                                },
+                                () => {
+                                    phase = 'ehlo_tls';
+                                    tlsSock.write('EHLO ashvance.tech\r\n');
+                                }
+                            );
+                            attachHandlers(tlsSock);
+                            return;
+                        }
+
+                        case 'ehlo_tls':
+                            phase = 'auth_login';
+                            sock.write('AUTH LOGIN\r\n');
+                            break;
+
+                        case 'auth_login':
+                            phase = 'auth_user';
+                            sock.write(`${Buffer.from(user).toString('base64')}\r\n`);
+                            break;
+
+                        case 'auth_user':
+                            phase = 'auth_pass';
+                            sock.write(`${Buffer.from(pass.replace(/\s+/g, '')).toString('base64')}\r\n`);
+                            break;
+
+                        case 'auth_pass':
+                            if (!payload) {
+                                phase = 'done';
+                                sock.write('QUIT\r\n');
+                                return finish({
+                                    success: true,
+                                    provider_response: line,
+                                    duration_ms: Date.now() - startTime,
+                                });
+                            }
+                            phase = 'mail_from';
+                            sock.write(`MAIL FROM:<${payload.from}>\r\n`);
+                            break;
+
+                        case 'mail_from':
+                            if (!payload) return;
+                            phase = 'rcpt_to';
+                            sock.write(`RCPT TO:<${payload.to}>\r\n`);
+                            break;
+
+                        case 'rcpt_to':
+                            phase = 'data_cmd';
+                            sock.write('DATA\r\n');
+                            break;
+
+                        case 'data_cmd': {
+                            if (!payload) return;
+                            phase = 'data_body';
+                            const boundary = `boundary_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+                            const messageId = `<${Date.now()}.${crypto.randomBytes(6).toString('hex')}@ashvance.tech>`;
+                            const escapeDots = (s: string) => s.replace(/\r?\n\./g, '\r\n..');
+
+                            const rawEmail = [
+                                `From: ASHVANCE TECH <${payload.from}>`,
+                                `To: ${payload.to}`,
+                                `Subject: ${payload.subject}`,
+                                `Date: ${new Date().toUTCString()}`,
+                                `Message-ID: ${messageId}`,
+                                `MIME-Version: 1.0`,
+                                `Content-Type: multipart/alternative; boundary="${boundary}"`,
+                                ``,
+                                `--${boundary}`,
+                                `Content-Type: text/plain; charset=UTF-8`,
+                                `Content-Transfer-Encoding: 7bit`,
+                                ``,
+                                escapeDots(payload.textContent),
+                                ``,
+                                `--${boundary}`,
+                                `Content-Type: text/html; charset=UTF-8`,
+                                `Content-Transfer-Encoding: 7bit`,
+                                ``,
+                                escapeDots(payload.htmlContent),
+                                ``,
+                                `--${boundary}--`,
+                                `.`,
+                                ``,
+                            ].join('\r\n');
+
+                            sock.write(rawEmail);
+                            break;
+                        }
+
+                        case 'data_body':
+                            phase = 'done';
+                            sock.write('QUIT\r\n');
+                            return finish({
+                                success: true,
+                                provider_response: line,
+                                duration_ms: Date.now() - startTime,
+                            });
+                    }
+                }
+            });
+
+            sock.on('error', (err) => {
+                finish({
+                    success: false,
+                    error: `Network error connecting to email provider (port ${port}): ${err.message}`,
+                    duration_ms: Date.now() - startTime,
+                });
+            });
+        };
+
+        if (useImplicitTls) {
+            const tlsSock = tls.connect(port, host, { servername: host, rejectUnauthorized: false });
+            attachHandlers(tlsSock);
+        } else {
+            const plainSock = net.connect(port, host);
+            attachHandlers(plainSock);
+        }
+    });
+}
+
+/**
+ * Native Node.js SMTP Sender supporting both STARTTLS (587) and implicit TLS (465)
+ * with automatic port fallback and optional HTTPS API support.
  */
 export async function sendSmtpEmail(
     to: string,
@@ -41,7 +364,6 @@ export async function sendSmtpEmail(
     textContent: string
 ): Promise<EmailResult> {
     const { host, port, user, pass, from } = getSmtpConfig();
-    const startTime = Date.now();
     const domain = to.split('@')[1] || 'unknown';
 
     if (!isEmailConfigured()) {
@@ -52,142 +374,36 @@ export async function sendSmtpEmail(
         };
     }
 
-    console.log(`[OTP_EMAIL] send_started=true target_domain=${domain} provider=smtp`);
+    const httpResult = await sendViaHttpApi(to, subject, htmlContent, textContent);
+    if (httpResult) return httpResult;
 
-    return new Promise((resolve) => {
-        let resolved = false;
-        const finish = (result: EmailResult) => {
-            if (!resolved) {
-                resolved = true;
-                socket.destroy();
-                resolve(result);
-            }
-        };
+    console.log(`[OTP_EMAIL] send_started=true target_domain=${domain} provider=smtp port=${port}`);
 
-        const timeout = setTimeout(() => {
-            const dur = Date.now() - startTime;
-            console.error(`[OTP_EMAIL] timeout=true duration=${dur}ms target_domain=${domain}`);
-            finish({
-                success: false,
-                error: 'Connection to email provider timed out.',
-                duration_ms: dur,
-            });
-        }, 12000);
+    const portsToTry = Array.from(new Set([port, 465, 587]));
+    let lastResult: EmailResult = { success: false, error: 'Email send failed.' };
 
-        const socket = tls.connect(port, host, { rejectUnauthorized: false }, () => {
-            // Socket connected
-        });
+    for (const p of portsToTry) {
+        const res = await runSmtpSession(
+            host,
+            p,
+            user,
+            pass,
+            { to, from, subject, htmlContent, textContent },
+            10000
+        );
+        if (res.success) {
+            console.log(`[OTP_EMAIL] provider_response=250 send_completed=true port=${p} duration=${res.duration_ms}ms target_domain=${domain}`);
+            return res;
+        }
+        lastResult = res;
+        // Stop retrying if provider explicitly rejected credentials (535/534)
+        if (res.error && /\(53[45]\)/.test(res.error)) {
+            break;
+        }
+    }
 
-        let step = 0;
-        let responseBuffer = '';
-
-        socket.on('data', (data) => {
-            responseBuffer += data.toString();
-            const lines = responseBuffer.split('\r\n');
-            const lastLine = lines[lines.length - 2] || lines[lines.length - 1];
-
-            // Wait until a complete response code (e.g. "220 ...", "250 ...", "334 ...", "235 ...")
-            if (!/^\d{3}\s/.test(lastLine)) {
-                return;
-            }
-
-            const code = parseInt(lastLine.slice(0, 3), 10);
-            responseBuffer = ''; // reset buffer for next command
-
-            if (code >= 400) {
-                clearTimeout(timeout);
-                const dur = Date.now() - startTime;
-                console.error(`[OTP_EMAIL] provider_rejected=${code} msg="${lastLine}" duration=${dur}ms target_domain=${domain}`);
-                return finish({
-                    success: false,
-                    error: `Email provider rejected message: ${lastLine}`,
-                    duration_ms: dur,
-                });
-            }
-
-            switch (step) {
-                case 0: // 220 banner received -> send EHLO
-                    step = 1;
-                    socket.write(`EHLO ashvance.tech\r\n`);
-                    break;
-                case 1: // 250 EHLO response -> start AUTH LOGIN
-                    step = 2;
-                    socket.write(`AUTH LOGIN\r\n`);
-                    break;
-                case 2: // 334 Username challenge -> send base64 username
-                    step = 3;
-                    socket.write(`${Buffer.from(user).toString('base64')}\r\n`);
-                    break;
-                case 3: // 334 Password challenge -> send base64 password
-                    step = 4;
-                    socket.write(`${Buffer.from(pass.replace(/\s+/g, '')).toString('base64')}\r\n`);
-                    break;
-                case 4: // 235 Authentication succeeded -> send MAIL FROM
-                    step = 5;
-                    socket.write(`MAIL FROM:<${from}>\r\n`);
-                    break;
-                case 5: // 250 Sender OK -> send RCPT TO
-                    step = 6;
-                    socket.write(`RCPT TO:<${to}>\r\n`);
-                    break;
-                case 6: // 250 Recipient OK -> send DATA
-                    step = 7;
-                    socket.write(`DATA\r\n`);
-                    break;
-                case 7: // 354 Start mail input -> send full email payload
-                    step = 8;
-                    const boundary = `boundary_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-                    const rawEmail = [
-                        `From: ASHVANCE TECH <${from}>`,
-                        `To: ${to}`,
-                        `Subject: ${subject}`,
-                        `MIME-Version: 1.0`,
-                        `Content-Type: multipart/alternative; boundary="${boundary}"`,
-                        ``,
-                        `--${boundary}`,
-                        `Content-Type: text/plain; charset=UTF-8`,
-                        `Content-Transfer-Encoding: 7bit`,
-                        ``,
-                        textContent,
-                        ``,
-                        `--${boundary}`,
-                        `Content-Type: text/html; charset=UTF-8`,
-                        `Content-Transfer-Encoding: 7bit`,
-                        ``,
-                        htmlContent,
-                        ``,
-                        `--${boundary}--`,
-                        `.`,
-                        ``,
-                    ].join('\r\n');
-
-                    socket.write(rawEmail);
-                    break;
-                case 8: // 250 Message accepted -> send QUIT & resolve success
-                    clearTimeout(timeout);
-                    const duration = Date.now() - startTime;
-                    console.log(`[OTP_EMAIL] provider_response=250 send_completed=true duration=${duration}ms target_domain=${domain}`);
-                    socket.write(`QUIT\r\n`);
-                    finish({
-                        success: true,
-                        provider_response: lastLine,
-                        duration_ms: duration,
-                    });
-                    break;
-            }
-        });
-
-        socket.on('error', (err) => {
-            clearTimeout(timeout);
-            const dur = Date.now() - startTime;
-            console.error(`[OTP_EMAIL] socket_error="${err.message}" duration=${dur}ms target_domain=${domain}`);
-            finish({
-                success: false,
-                error: `Network error connecting to email provider: ${err.message}`,
-                duration_ms: dur,
-            });
-        });
-    });
+    console.error(`[OTP_EMAIL] send_failed=true target_domain=${domain} error="${lastResult.error}"`);
+    return lastResult;
 }
 
 /**
@@ -207,7 +423,7 @@ Your verification code for the Smart Interview AI interview platform is:
 
 ${otpCode}
 
-This code is valid for 5 minutes.
+This code is valid for 10 minutes.
 
 For security reasons, do not share this verification code with anyone.
 
@@ -255,7 +471,7 @@ This is an automated email. Please do not reply.`;
                   ${digitsHtml}
                 </div>
                 <div style="display:inline-block;background:rgba(245,158,11,0.15);border:1px solid rgba(245,158,11,0.3);border-radius:20px;padding:4px 14px;">
-                  <span style="color:#FBBF24;font-size:12px;font-weight:600;">Valid for 5 minutes</span>
+                  <span style="color:#FBBF24;font-size:12px;font-weight:600;">Valid for 10 minutes</span>
                 </div>
               </div>
               <p style="margin:0 0 20px;color:#94A3B8;font-size:13px;line-height:1.5;">
@@ -290,6 +506,15 @@ This is an automated email. Please do not reply.`;
  * Never exposes passwords or sensitive credentials.
  */
 export async function checkSmtpHealth(): Promise<SmtpHealthResult> {
+    if (isHttpEmailConfigured()) {
+        return {
+            service: 'email',
+            smtp_connection: 'http_api',
+            authentication: 'ok',
+            status: 'ready',
+        };
+    }
+
     const { host, port, user, pass } = getSmtpConfig();
 
     if (!isEmailConfigured()) {
@@ -301,87 +526,34 @@ export async function checkSmtpHealth(): Promise<SmtpHealthResult> {
         };
     }
 
-    return new Promise((resolve) => {
-        let resolved = false;
-        const finish = (result: SmtpHealthResult) => {
-            if (!resolved) {
-                resolved = true;
-                socket.destroy();
-                resolve(result);
-            }
-        };
+    const portsToTry = Array.from(new Set([port, 465, 587]));
+    let lastError = 'SMTP connection failed.';
 
-        const timeout = setTimeout(() => {
-            finish({
+    for (const p of portsToTry) {
+        const res = await runSmtpSession(host, p, user, pass, undefined, 8000);
+        if (res.success) {
+            return {
                 service: 'email',
-                smtp_connection: 'timeout',
-                authentication: 'untested',
-                status: 'Connection to SMTP provider timed out.',
-            });
-        }, 8000);
-
-        const socket = tls.connect(port, host, { rejectUnauthorized: false }, () => {});
-
-        let step = 0;
-        let responseBuffer = '';
-
-        socket.on('data', (data) => {
-            responseBuffer += data.toString();
-            const lines = responseBuffer.split('\r\n');
-            const lastLine = lines[lines.length - 2] || lines[lines.length - 1];
-
-            if (!/^\d{3}\s/.test(lastLine)) return;
-            const code = parseInt(lastLine.slice(0, 3), 10);
-            responseBuffer = '';
-
-            if (code >= 400) {
-                clearTimeout(timeout);
-                return finish({
-                    service: 'email',
-                    smtp_connection: 'ok',
-                    authentication: 'failed',
-                    status: `SMTP provider error: ${lastLine}`,
-                });
-            }
-
-            switch (step) {
-                case 0:
-                    step = 1;
-                    socket.write(`EHLO ashvance.tech\r\n`);
-                    break;
-                case 1:
-                    step = 2;
-                    socket.write(`AUTH LOGIN\r\n`);
-                    break;
-                case 2:
-                    step = 3;
-                    socket.write(`${Buffer.from(user).toString('base64')}\r\n`);
-                    break;
-                case 3:
-                    step = 4;
-                    socket.write(`${Buffer.from(pass.replace(/\s+/g, '')).toString('base64')}\r\n`);
-                    break;
-                case 4:
-                    clearTimeout(timeout);
-                    socket.write(`QUIT\r\n`);
-                    finish({
-                        service: 'email',
-                        smtp_connection: 'ok',
-                        authentication: 'ok',
-                        status: 'ready',
-                    });
-                    break;
-            }
-        });
-
-        socket.on('error', (err) => {
-            clearTimeout(timeout);
-            finish({
+                smtp_connection: 'ok',
+                authentication: 'ok',
+                status: 'ready',
+            };
+        }
+        lastError = res.error || lastError;
+        if (res.error && /\(53[45]\)/.test(res.error)) {
+            return {
                 service: 'email',
-                smtp_connection: 'failed',
-                authentication: 'untested',
-                status: `Socket error: ${err.message}`,
-            });
-        });
-    });
+                smtp_connection: 'ok',
+                authentication: 'failed',
+                status: lastError,
+            };
+        }
+    }
+
+    return {
+        service: 'email',
+        smtp_connection: 'failed',
+        authentication: 'untested',
+        status: lastError,
+    };
 }

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getSession, saveSession } from '@/lib/store';
+import { saveSession } from '@/lib/store';
+import { resolveSessionFromRequest, attachSessionCookies } from '@/lib/sessionCookie';
 
 export async function POST(
     request: Request,
@@ -8,7 +9,7 @@ export async function POST(
     try {
         const candidateId = Number(params.id);
         const { type } = await request.json();
-        const session = getSession(candidateId);
+        const { session } = resolveSessionFromRequest(request, { candidateId });
 
         if (!session) {
             return NextResponse.json({ detail: 'Candidate session not found' }, { status: 404 });
@@ -26,10 +27,11 @@ export async function POST(
 
         saveSession(session);
 
-        return NextResponse.json({
+        const res = NextResponse.json({
             tab_switch_count: session.warnings.tabSwitchCount,
             copy_paste_count: session.warnings.copyPasteCount,
         });
+        return attachSessionCookies(res, session);
     } catch (e: any) {
         return NextResponse.json({ detail: e?.message || 'Failed to record warning' }, { status: 500 });
     }

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createCandidateSession } from '@/lib/store';
+import { attachSessionCookies } from '@/lib/sessionCookie';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx'];
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
@@ -69,7 +70,7 @@ export async function POST(request: Request) {
         const resumeText = `Uploaded file: ${resumeFile.name} (${resumeFile.size} bytes)`;
         const session = createCandidateSession(name, normalizedMobile, email, rawPosition.trim(), resumeText);
 
-        return NextResponse.json({
+        const response = NextResponse.json({
             id: session.candidate.id,
             secure_token: session.candidate.secure_token,
             name: session.candidate.name,
@@ -80,6 +81,7 @@ export async function POST(request: Request) {
             is_verified: session.candidate.isVerified,
             created_at: session.candidate.createdAt,
         });
+        return attachSessionCookies(response, session);
     } catch (error: any) {
         console.error('API Register Error:', error);
         return NextResponse.json(

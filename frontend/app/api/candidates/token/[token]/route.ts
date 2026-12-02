@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
-import { getSessionByToken } from '@/lib/store';
+import { resolveSessionFromRequest } from '@/lib/sessionCookie';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(
     request: Request,
@@ -11,7 +13,7 @@ export async function GET(
             return NextResponse.json({ detail: 'Token required' }, { status: 400 });
         }
 
-        const session = getSessionByToken(token);
+        const { session } = resolveSessionFromRequest(request, { token });
         const nextQIndex = session.answers?.length || 0;
         const currentStage = session.questions[nextQIndex]?.stage || 'greeting';
 

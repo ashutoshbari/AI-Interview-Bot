@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server';
-import { getSession } from '@/lib/store';
+import { resolveSessionFromRequest } from '@/lib/sessionCookie';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(
     request: Request,
     { params }: { params: { id: string } }
 ) {
     const candidateId = Number(params.id);
-    const session = getSession(candidateId);
+    const { session } = resolveSessionFromRequest(request, { candidateId });
 
     if (!session) {
         return NextResponse.json({ detail: 'Candidate not found' }, { status: 404 });
@@ -15,5 +17,6 @@ export async function GET(
     return NextResponse.json({
         status: session.candidate.status,
         name: session.candidate.name,
+        is_verified: session.candidate.isVerified,
     });
 }
