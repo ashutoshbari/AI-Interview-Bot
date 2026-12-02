@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     # Optional HTTPS Email APIs (for platforms like Render Free Tier that block SMTP ports)
     RESEND_API_KEY: str = ""
     BREVO_API_KEY: str = ""
+    EMAIL_RELAY_URL: str = ""
+    EMAIL_RELAY_SECRET: str = ""
+    FRONTEND_URL: str = "https://frontend-nine-tau-65.vercel.app"
 
     # ── OTP Settings ──────────────────────────────────────────────────────────
     OTP_EXPIRY_MINUTES: int = 10

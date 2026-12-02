@@ -9,6 +9,8 @@ import smtplib
 import socket
 import asyncio
 import time
+import hmac
+import hashlib
 import httpx
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -57,7 +59,7 @@ def _resolve_ipv4_host(host: str, port: int) -> str:
     return host
 
 
-def _connect_smtp_and_login(timeout_sec: int = 10):
+def _connect_smtp_and_login(timeout_sec: int = 5):
     """
     Open an authenticated SMTP connection trying configured port first,
     then falling back between 587 (STARTTLS) and 465 (SMTP_SSL) with IPv4 fallback.
@@ -69,7 +71,9 @@ def _connect_smtp_and_login(timeout_sec: int = 10):
 
     last_exc: Optional[Exception] = None
     for port in ports_to_try:
-        for host_target in (settings.MAIL_SERVER, _resolve_ipv4_host(settings.MAIL_SERVER, port)):
+        ipv4_host = _resolve_ipv4_host(settings.MAIL_SERVER, port)
+        targets = [ipv4_host] if ipv4_host == settings.MAIL_SERVER else [ipv4_host, settings.MAIL_SERVER]
+        for host_target in targets:
             try:
                 if port == 465:
                     server = smtplib.SMTP_SSL(host_target, port, timeout=timeout_sec)
@@ -89,6 +93,52 @@ def _connect_smtp_and_login(timeout_sec: int = 10):
     if last_exc:
         raise last_exc
     raise OSError("Unable to establish SMTP connection.")
+
+
+def _get_email_relay_url() -> str:
+    """Resolve the HTTPS email relay endpoint for environments where SMTP ports are blocked."""
+    explicit = (getattr(settings, "EMAIL_RELAY_URL", "") or "").strip()
+    if explicit:
+        return explicit
+    frontend_url = (getattr(settings, "FRONTEND_URL", "") or "").split(",")[0].strip().rstrip("/")
+    if frontend_url.startswith("http"):
+        return f"{frontend_url}/api/email-relay"
+    return "https://frontend-nine-tau-65.vercel.app/api/email-relay"
+
+
+def _send_via_email_relay(
+    to: str,
+    subject: str,
+    html_body: str,
+    text_body: Optional[str] = None,
+) -> Optional[Tuple[bool, str]]:
+    """Relay email over HTTPS (port 443) via the Vercel frontend email relay."""
+    relay_url = _get_email_relay_url()
+    secret = (
+        (getattr(settings, "EMAIL_RELAY_SECRET", "") or "").strip()
+        or (settings.MAIL_PASSWORD or "").strip()
+    ).replace(" ", "")
+    if not relay_url or not secret:
+        return None
+
+    sig = hmac.new(secret.encode("utf-8"), f"{to}:{subject}".encode("utf-8"), hashlib.sha256).hexdigest()
+    try:
+        resp = httpx.post(
+            relay_url,
+            json={
+                "to": to,
+                "subject": subject,
+                "html": html_body,
+                "text": text_body or "",
+                "sig": sig,
+            },
+            timeout=20.0,
+        )
+        if 200 <= resp.status_code < 300:
+            return True, f"HTTPS relay accepted ({resp.status_code})"
+        return False, f"HTTPS relay error {resp.status_code}: {resp.text[:160]}"
+    except Exception as exc:
+        return False, f"HTTPS relay failure: {type(exc).__name__}"
 
 
 def _send_via_http_api(
@@ -239,7 +289,7 @@ def _send_email_sync(
             pdf_part.add_header("Content-Disposition", "attachment", filename=attachment_filename)
             msg.attach(pdf_part)
 
-        with _connect_smtp_and_login(timeout_sec=12) as server:
+        with _connect_smtp_and_login(timeout_sec=5) as server:
             refused = server.sendmail(from_addr, [to], msg.as_string())
 
         duration = round(time.time() - start_time, 2)
@@ -264,7 +314,11 @@ def _send_email_sync(
         return False, f"SMTP provider error: {str(exc)}"
     except Exception as exc:
         duration = round(time.time() - start_time, 2)
-        logger.error(f"[OTP_EMAIL] Unexpected email error ({type(exc).__name__}): {exc} duration={duration}s")
+        logger.warning(f"[OTP_EMAIL] SMTP network failure ({type(exc).__name__}): {exc} duration={duration}s — trying HTTPS relay")
+        if not attachment_bytes:
+            relay_res = _send_via_email_relay(to=to, subject=subject, html_body=html_body, text_body=text_body)
+            if relay_res is not None:
+                return relay_res
         return False, f"Email delivery encountered network failure: {type(exc).__name__}"
 
 
