@@ -9,6 +9,7 @@ import {
   recordWarning,
   clarifyQuestion,
   finishInterview,
+  speakWithTTS,
   Question,
 } from '@/lib/api';
 import LoadingState from '@/components/LoadingState';
@@ -91,6 +92,7 @@ function InterviewContent() {
   const answerRef = useRef('');
   const currentQuestionRef = useRef<Question | null>(null);
   const orbAnimRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const speechPlaybackRef = useRef<ReturnType<typeof speakWithTTS> | null>(null);
 
   useEffect(() => {
     answerRef.current = answer;
@@ -109,60 +111,31 @@ function InterviewContent() {
     };
   }, []);
 
+  useEffect(() => () => speechPlaybackRef.current?.stop(), []);
+
   // ── TTS: Autonomous AI Speech ────────────────────────────────────────────────
   const speak = useCallback(
     (text: string, onEnd?: () => void) => {
-      if (typeof window === 'undefined' || !window.speechSynthesis || isMuted) {
+      speechPlaybackRef.current?.stop();
+      if (isMuted) {
         setAiState('idle');
         if (onEnd) onEnd();
         return;
       }
 
-      window.speechSynthesis.cancel();
       setAiState('speaking');
-
-      setTimeout(() => {
-        const utterance = new SpeechSynthesisUtterance(text);
-        const voices = window.speechSynthesis.getVoices();
-
-        const naturalVoice =
-          voices.find(
-            (v) =>
-              v.name.includes('Samantha') ||
-              v.name.includes('Victoria') ||
-              v.name.includes('Karen') ||
-              v.name.includes('Zira') ||
-              v.name.includes('Google US English') ||
-              v.name.includes('Aria') ||
-              (v.name.includes('Female') && v.lang.startsWith('en'))
-          ) ||
-          voices.find((v) => v.lang.startsWith('en')) ||
-          voices[0];
-
-        if (naturalVoice) utterance.voice = naturalVoice;
-        utterance.pitch = 1.05;
-        utterance.rate = 0.94;
-
-        utterance.onend = () => {
-          setAiState('idle');
-          if (onEnd) onEnd();
-        };
-        utterance.onerror = () => {
-          setAiState('idle');
-          if (onEnd) onEnd();
-        };
-
-        window.speechSynthesis.speak(utterance);
-      }, 100);
+      speechPlaybackRef.current = speakWithTTS(text, () => {
+        setAiState('idle');
+        if (onEnd) onEnd();
+      });
     },
     [isMuted]
   );
 
   const stopSpeaking = useCallback(() => {
-    if (typeof window !== 'undefined' && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      setAiState('idle');
-    }
+    speechPlaybackRef.current?.stop();
+    speechPlaybackRef.current = null;
+    setAiState('idle');
   }, []);
 
   // ── Microphone & Automatic Speech Recognition ────────────────────────────────
@@ -329,6 +302,8 @@ function InterviewContent() {
             if (!isMuted) startListening();
           });
         }
+      } else {
+        setError('The interview service returned no questions. Please retry.');
       }
     } catch (e: any) {
       setError(e?.response?.data?.detail || "We're reconnecting your AI interviewer. Your progress is safe.");

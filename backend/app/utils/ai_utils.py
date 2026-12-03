@@ -106,81 +106,71 @@ class MockProvider:
         elif "report" in combined or "overall" in combined or "recommendation" in combined:
             parsed = {
                 "overall_score": 82,
+                "technical_score": 8.2,
+                "problem_solving_score": 8.0,
+                "communication_score": 8.4,
+                "depth_score": 8.0,
                 "summary": (
                     "A solid candidate who demonstrated good technical knowledge and "
                     "communication skills throughout the interview."
                 ),
                 "strengths": [
-                    "Clear verbal communication",
-                    "Good understanding of core concepts",
-                    "Structured thinking"
+                    {"title": "Clear communication", "detail": "Explained decisions in a structured way."},
+                    {"title": "Core concepts", "detail": "Demonstrated understanding of relevant fundamentals."},
                 ],
-                "areas_for_improvement": [
-                    "Could provide more depth on system design",
-                    "Should practice more algorithm questions"
+                "weaknesses": [
+                    {"title": "System design depth", "detail": "Add more detail when explaining trade-offs."},
+                ],
+                "improvement_plan": ["Practice explaining system design trade-offs."],
+                "upskilling_plan": [
+                    {"topic": "Distributed systems", "resource": "System Design Primer", "priority": "Medium"}
                 ],
                 "recommendation": "Hire",
-                "improvement_suggestions": [
-                    "Study distributed systems patterns",
-                    "Practice LeetCode medium/hard problems"
-                ]
             }
 
         # ── 4. Question Generator ────────────────────────────────────────────
         # question_gen.py system: "You are a professional technical interviewer…"
         # question_gen.py user:   the DYNAMIC_QUESTION_PROMPT (contains STAGE, CANDIDATE, etc.)
-        elif "interviewer" in combined or "stage rules" in combined or "interview history" in combined:
-            # Detect stage from the prompt
-            if "current stage: greeting" in combined or "no history yet" in combined:
-                question = (
-                    "Welcome! I've reviewed your profile and I'm excited to speak with you today. "
-                    "Could you start by giving me a brief introduction of yourself — your background, "
-                    "the kind of work you enjoy, and what brought you to this position?"
-                )
-                q_type = "introduction"
-                stage = "greeting"
-            elif "current stage: experience" in combined:
-                question = (
-                    "Based on your profile, you have solid hands-on experience. "
-                    "Can you walk me through your most recent role — what your day-to-day responsibilities "
-                    "were, and what you're most proud of from that period?"
-                )
-                q_type = "experience"
-                stage = "experience"
-            elif "current stage: scenario" in combined:
-                question = (
-                    "Imagine you've just been assigned an urgent task that requires a technology you've never used before, "
-                    "and the deadline is tomorrow. Walk me through exactly how you would approach this situation."
-                )
-                q_type = "scenario"
-                stage = "scenario"
-            elif "current stage: project" in combined:
-                question = (
-                    "I'd like to do a deep dive into one of your projects. "
-                    "Can you pick the most technically challenging one and walk me through "
-                    "the problem, your approach, and the key decisions you made?"
-                )
-                q_type = "project"
-                stage = "project"
-            elif "current stage: behavioral" in combined:
-                question = (
-                    "Tell me about a time when you had to deal with a significant technical obstacle "
-                    "under a tight deadline. How did you handle it, and what was the outcome?"
-                )
-                q_type = "behavioral"
-                stage = "behavioral"
-            else:
-                question = (
-                    "Can you explain the architecture of a scalable web application? "
-                    "Walk me through how you'd design the backend, handle database load, "
-                    "and ensure high availability."
-                )
-                q_type = "technical"
-                stage = "technical"
+        elif "all questions already asked" in user_prompt.lower() and "current stage:" in user_prompt.lower():
+            stage_questions = {
+                "greeting": (
+                    "Welcome! Could you introduce yourself, describe your technical focus, "
+                    "and share what interests you about this role?"
+                ),
+                "background": (
+                    "Could you walk me through your recent engineering experience and one "
+                    "responsibility or milestone you are especially proud of?"
+                ),
+                "project_deep_dive": (
+                    "Choose a significant project you worked on. What problem did it solve, "
+                    "what architecture did you choose, and what trade-offs did you make?"
+                ),
+                "technical": (
+                    "How would you design a reliable service for high request volume, including "
+                    "its data consistency, caching, and failure-recovery strategy?"
+                ),
+                "problem_solving": (
+                    "A production service suddenly has high latency under load. How would you "
+                    "isolate the cause and reduce the impact while investigating?"
+                ),
+                "behavioral": (
+                    "Tell me about a technical disagreement with a teammate. How did you assess "
+                    "the options and reach a constructive outcome?"
+                ),
+                "candidate_questions": (
+                    "What questions do you have about the role, the engineering team, or its "
+                    "technical direction?"
+                ),
+            }
+            stage = next(
+                (key for key in stage_questions if f"({key})" in user_prompt.lower()),
+                "greeting",
+            )
+            question = stage_questions[stage]
 
             parsed = {
                 "question": question,
-                "type": q_type,
+                "type": stage,
                 "stage": stage,
                 "is_interview_complete": False
             }
@@ -265,16 +255,19 @@ class GeminiProvider:
 
         full_prompt = f"{system_prompt}\n\n{user_prompt}"
 
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 model = self._make_model()
-                response = await asyncio.to_thread(
-                    model.generate_content,
-                    full_prompt,
-                    generation_config=genai.types.GenerationConfig(
-                        temperature=temperature,
-                        response_mime_type="application/json",
+                response = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        model.generate_content,
+                        full_prompt,
+                        generation_config=genai.types.GenerationConfig(
+                            temperature=temperature,
+                            response_mime_type="application/json",
+                        ),
                     ),
+                    timeout=15.0,
                 )
                 text = response.text.strip()
                 if text.startswith("```"):
@@ -297,11 +290,11 @@ class GeminiProvider:
                 if is_config:
                     await self._record_failure(err_str, is_config=True)
                     return {"data": None, "error": "Gemini API key is invalid. Please update GEMINI_API_KEY in backend/.env"}
-                if attempt < 2:
-                    await asyncio.sleep(2 ** attempt)
+                if attempt < 1:
+                    await asyncio.sleep(1.0)
                 else:
                     await self._record_failure(err_str, is_config=False)
-                    return {"data": None, "error": f"AI service error after 3 attempts: {err_str[:150]}"}
+                    return {"data": None, "error": f"AI service error after 2 attempts: {err_str[:150]}"}
 
         return {"data": None, "error": "AI call failed unexpectedly."}
 

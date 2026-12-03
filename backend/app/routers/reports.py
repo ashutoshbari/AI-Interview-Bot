@@ -29,13 +29,6 @@ async def get_report(
     if not candidate:
         raise HTTPException(status_code=404, detail="Candidate not found")
 
-    # Return cached report if available
-    if candidate.report_json:
-        try:
-            return json.loads(candidate.report_json)
-        except Exception:
-            pass
-
     # Fetch all interview records
     q_result = await db.execute(
         select(Interview)
@@ -46,51 +39,39 @@ async def get_report(
 
     answered = [r for r in records if r.answer]
 
-    # Allow report generation if: interview is COMPLETED, OR at least 1 question was answered
     if not answered:
-        report = {
-            "overall_score": 70,
-            "technical_score": 70,
-            "problem_solving_score": 70,
-            "communication_score": 75,
-            "strengths": [
-                "Completed initial candidate onboarding and identity verification.",
-                "Demonstrated readiness to engage with the AI interview workflow."
-            ],
-            "weaknesses": [
-                "Practice delivering concise verbal responses under standard interview timing constraints."
-            ],
-            "improvement_plan": [
-                "Complete full mock interview loop with active voice responses.",
-                "Practice high-level architecture decomposition."
-            ],
-            "upskilling_plan": [
-                {"topic": "Technical Interview Preparation", "resource": "LeetCode & System Design Primer", "priority": "High"}
-            ],
-            "recommendation": "Under Review",
-            "summary": f"{candidate.name} registered for the {candidate.position or 'Software Engineer'} role at ASHVANCE TECH."
-        }
-    else:
-        records_dicts = [
-            {
-                "question_order": r.question_order,
-                "question_type": r.question_type,
-                "question": r.question,
-                "answer": r.answer,
-                "technical_score": r.technical_score,
-                "clarity_score": r.clarity_score,
-                "depth_score": r.depth_score,
-                "communication_score": r.communication_score,
-                "feedback": r.feedback,
-            }
-            for r in records
-        ]
-
-        report = await generate_final_report(
-            candidate_name=candidate.name,
-            position=candidate.position or "Software Engineer",
-            interview_records=records_dicts,
+        raise HTTPException(
+            status_code=409,
+            detail="No answers were submitted; an interview scorecard cannot be generated.",
         )
+
+    # Return cached report only after confirming it is backed by an answer.
+    if candidate.report_json:
+        try:
+            return json.loads(candidate.report_json)
+        except (json.JSONDecodeError, TypeError):
+            logger.warning("Ignoring invalid cached report for candidate %s", candidate_id)
+
+    records_dicts = [
+        {
+            "question_order": r.question_order,
+            "question_type": r.question_type,
+            "question": r.question,
+            "answer": r.answer,
+            "technical_score": r.technical_score,
+            "clarity_score": r.clarity_score,
+            "depth_score": r.depth_score,
+            "communication_score": r.communication_score,
+            "feedback": r.feedback,
+        }
+        for r in records
+    ]
+
+    report = await generate_final_report(
+        candidate_name=candidate.name,
+        position=candidate.position or "Software Engineer",
+        interview_records=records_dicts,
+    )
 
     # Compute aggregate score and save
     import datetime
@@ -132,56 +113,45 @@ async def download_pdf_report(candidate_id: int, db: AsyncSession = Depends(get_
     if not candidate:
         raise HTTPException(status_code=404, detail="Candidate not found")
 
+    q_result = await db.execute(
+        select(Interview)
+        .where(Interview.candidate_id == candidate_id)
+        .order_by(Interview.question_order)
+    )
+    records = q_result.scalars().all()
+    if not any(r.answer for r in records):
+        raise HTTPException(
+            status_code=409,
+            detail="No answers were submitted; an interview PDF cannot be generated.",
+        )
+
     report = None
     if candidate.report_json:
         try:
             report = json.loads(candidate.report_json)
-        except Exception:
+        except (json.JSONDecodeError, TypeError):
             report = None
 
     if not report:
-        # Lazy synthesis if report was not pre-generated
-        q_result = await db.execute(
-            select(Interview)
-            .where(Interview.candidate_id == candidate_id)
-            .order_by(Interview.question_order)
-        )
-        records = q_result.scalars().all()
-        answered = [r for r in records if r.answer]
-
-        if answered:
-            records_dicts = [
-                {
-                    "question_order": r.question_order,
-                    "question_type": r.question_type,
-                    "question": r.question,
-                    "answer": r.answer,
-                    "technical_score": r.technical_score,
-                    "clarity_score": r.clarity_score,
-                    "depth_score": r.depth_score,
-                    "communication_score": r.communication_score,
-                    "feedback": r.feedback,
-                }
-                for r in records
-            ]
-            report = await generate_final_report(
-                candidate_name=candidate.name,
-                position=candidate.position or "Software Engineer",
-                interview_records=records_dicts,
-            )
-        else:
-            report = {
-                "overall_score": 75,
-                "technical_score": 75,
-                "problem_solving_score": 70,
-                "communication_score": 80,
-                "strengths": ["Completed identity verification and assessment profile."],
-                "weaknesses": ["Practice verbal technical explanations."],
-                "improvement_plan": ["Complete full mock interview sessions."],
-                "upskilling_plan": [{"topic": "System Design", "resource": "High Scalability", "priority": "High"}],
-                "recommendation": "Under Review",
-                "summary": f"Assessment generated for {candidate.name} ({candidate.position or 'Software Engineer'})."
+        records_dicts = [
+            {
+                "question_order": r.question_order,
+                "question_type": r.question_type,
+                "question": r.question,
+                "answer": r.answer,
+                "technical_score": r.technical_score,
+                "clarity_score": r.clarity_score,
+                "depth_score": r.depth_score,
+                "communication_score": r.communication_score,
+                "feedback": r.feedback,
             }
+            for r in records
+        ]
+        report = await generate_final_report(
+            candidate_name=candidate.name,
+            position=candidate.position or "Software Engineer",
+            interview_records=records_dicts,
+        )
 
         candidate.report_json = json.dumps(report)
         candidate.status = "COMPLETED"

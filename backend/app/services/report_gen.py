@@ -22,7 +22,7 @@ Rules:
 - Be objective, strict, and professional.
 - Hiring Recommendation MUST be one of: [Strong Hire, Hire, Needs Improvement, No Hire].
 - Reference specific answers in your feedback.
-- Overall score is weighted: Technical (35%) + Problem Solving (30%) + Communication (20%) + Depth (15%)
+- Overall score is weighted: Technical (35%) + Clarity (25%) + Depth (25%) + Communication (15%)
 - Tone: Senior Hiring Manager, Clear, Structured, Encouraging.
 
 Return ONLY valid JSON in this exact format:
@@ -81,10 +81,10 @@ async def generate_final_report(
         comm = rec.get('communication_score', 0) if isinstance(rec, dict) else getattr(rec, 'communication_score', 0)
         feedback = rec.get('feedback', 'N/A') if isinstance(rec, dict) else getattr(rec, 'feedback', 'N/A')
 
-        if tech: all_tech.append(float(tech))
-        if clarity: all_clarity.append(float(clarity))
-        if depth: all_depth.append(float(depth))
-        if comm: all_comm.append(float(comm))
+        if tech is not None: all_tech.append(float(tech))
+        if clarity is not None: all_clarity.append(float(clarity))
+        if depth is not None: all_depth.append(float(depth))
+        if comm is not None: all_comm.append(float(comm))
 
         interview_data_str += f"""
 Q{q_order} [{(q_type or 'general').upper()}]:
@@ -141,9 +141,12 @@ Feedback: {feedback}
     try:
         content = result_call["data"].choices[0].message.content.strip()
         report = json.loads(content)
-        # Ensure overall_score is present with our calculated value as fallback
-        if "overall_score" not in report:
-            report["overall_score"] = overall
+        # Scores must reflect stored evaluations, not a model-generated estimate.
+        report["overall_score"] = overall
+        report["technical_score"] = avg_tech
+        report["problem_solving_score"] = avg_depth
+        report["communication_score"] = avg_comm
+        report["depth_score"] = avg_depth
         return report
 
     except Exception as e:

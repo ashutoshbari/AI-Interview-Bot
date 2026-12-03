@@ -11,6 +11,7 @@ import {
   submitAnswerByToken,
   clarifyQuestionByToken,
   finishInterviewByToken,
+  speakWithTTS,
   CandidateTokenInfo,
   Question,
 } from '@/lib/api';
@@ -100,6 +101,7 @@ export default function TokenInterviewPage() {
   const isProcessingRef = useRef(false);
   const answerRef = useRef('');
   const currentQuestionRef = useRef<Question | null>(null);
+  const speechPlaybackRef = useRef<ReturnType<typeof speakWithTTS> | null>(null);
 
   useEffect(() => {
     answerRef.current = answer;
@@ -107,6 +109,8 @@ export default function TokenInterviewPage() {
   useEffect(() => {
     currentQuestionRef.current = question;
   }, [question]);
+
+  useEffect(() => () => speechPlaybackRef.current?.stop(), []);
 
   // Network offline/online listeners
   useEffect(() => {
@@ -196,48 +200,26 @@ export default function TokenInterviewPage() {
   // ── TTS Voice Output ────────────────────────────────────────────────────────
   const speak = useCallback(
     (text: string, onEnd?: () => void) => {
-      if (typeof window === 'undefined' || !window.speechSynthesis || isMuted) {
+      speechPlaybackRef.current?.stop();
+      if (isMuted) {
         setAiState('idle');
         if (onEnd) onEnd();
         return;
       }
 
-      window.speechSynthesis.cancel();
       setAiState('speaking');
-
-      setTimeout(() => {
-        const utterance = new SpeechSynthesisUtterance(text);
-        const voices = window.speechSynthesis.getVoices();
-
-        const naturalVoice =
-          voices.find((v) => v.name.includes('Samantha') || v.name.includes('Victoria') || v.name.includes('Google US English')) ||
-          voices.find((v) => v.lang.startsWith('en')) ||
-          voices[0];
-
-        if (naturalVoice) utterance.voice = naturalVoice;
-        utterance.pitch = 1.05;
-        utterance.rate = 0.95;
-
-        utterance.onend = () => {
-          setAiState('idle');
-          if (onEnd) onEnd();
-        };
-        utterance.onerror = () => {
-          setAiState('idle');
-          if (onEnd) onEnd();
-        };
-
-        window.speechSynthesis.speak(utterance);
-      }, 100);
+      speechPlaybackRef.current = speakWithTTS(text, () => {
+        setAiState('idle');
+        if (onEnd) onEnd();
+      });
     },
     [isMuted]
   );
 
   const stopSpeaking = useCallback(() => {
-    if (typeof window !== 'undefined' && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      setAiState('idle');
-    }
+    speechPlaybackRef.current?.stop();
+    speechPlaybackRef.current = null;
+    setAiState('idle');
   }, []);
 
   // ── Microphone & Speech Recognition ─────────────────────────────────────────
@@ -356,6 +338,7 @@ export default function TokenInterviewPage() {
   // ── Start Interview Session ─────────────────────────────────────────────────
   const startInterviewSession = async () => {
     setLoading(true);
+    setErrorMessage('');
     try {
       const qs = await getQuestionsByToken(token);
       if (qs && qs.length > 0) {
@@ -369,9 +352,11 @@ export default function TokenInterviewPage() {
             if (!isMuted) startListening();
           });
         }
+      } else {
+        setErrorMessage('The interview service returned no questions. Please retry.');
       }
     } catch (e: any) {
-      setErrorMessage(e?.response?.data?.detail || 'Connecting to AI Interviewer...');
+      setErrorMessage(e?.response?.data?.detail || 'Could not load interview questions. Please retry.');
     } finally {
       setLoading(false);
     }
@@ -784,6 +769,19 @@ export default function TokenInterviewPage() {
           </button>
         </div>
       </div>
+
+      {errorMessage && !question && (
+        <div role="alert" className="bg-red-500/10 border border-red-500/30 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-sm text-red-500">
+          <span>{errorMessage}</span>
+          <button
+            onClick={startInterviewSession}
+            disabled={loading}
+            className="font-bold underline disabled:opacity-50"
+          >
+            {loading ? 'Retrying…' : 'Retry'}
+          </button>
+        </div>
+      )}
 
       {/* 2-Column Responsive Studio Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 flex-1 items-stretch">

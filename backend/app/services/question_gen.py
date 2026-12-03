@@ -286,7 +286,8 @@ async def generate_next_question(candidate, history: list) -> dict:
     if stage_key == "greeting":
         stage_instr = stage_instr.format(
             greeting=_get_time_greeting(),
-            name=candidate.name
+            name=candidate.name,
+            position=candidate.position or "Software Engineer",
         )
 
     prompt = DYNAMIC_QUESTION_PROMPT.format(

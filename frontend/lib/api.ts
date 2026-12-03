@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || '';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
 export interface TranscriptionResponse {
     text: string;
@@ -142,36 +142,118 @@ export async function transcribeAudio(audioBlob: Blob): Promise<TranscriptionRes
     return response.data;
 }
 
+export interface TTSPlaybackController {
+    stop: () => void;
+}
+
+function speakWithBrowserSpeech(text: string, onEnd?: () => void): void {
+    if (typeof window === 'undefined' || !window.speechSynthesis) {
+        if (onEnd) onEnd();
+        return;
+    }
+    try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.pitch = 1.05;
+        utterance.rate = 0.94;
+        const voices = window.speechSynthesis.getVoices();
+        const naturalVoice =
+            voices.find((v) =>
+                v.name.includes('Samantha') ||
+                v.name.includes('Karen') ||
+                v.name.includes('Victoria') ||
+                v.name.includes('Zira') ||
+                v.name.includes('Google US English') ||
+                v.name.includes('Aria') ||
+                v.lang === 'en-GB'
+            ) ||
+            voices.find((v) => v.lang.startsWith('en')) ||
+            voices[0];
+        if (naturalVoice) utterance.voice = naturalVoice;
+        let finished = false;
+        const done = () => {
+            if (!finished) {
+                finished = true;
+                if (onEnd) onEnd();
+            }
+        };
+        utterance.onend = done;
+        utterance.onerror = done;
+        window.speechSynthesis.speak(utterance);
+    } catch {
+        if (onEnd) onEnd();
+    }
+}
+
+/**
+ * Play AI voice via backend gTTS (/api/interviews/tts) with automatic fallback
+ * to browser Web Speech API, returning a controller to stop playback cleanly.
+ */
+export function speakWithTTS(text: string, onEnd?: () => void): TTSPlaybackController {
+    let stopped = false;
+    let activeAudio: HTMLAudioElement | null = null;
+    let objectUrl: string | null = null;
+
+    const cleanup = () => {
+        if (activeAudio) {
+            activeAudio.onended = null;
+            activeAudio.onerror = null;
+            activeAudio.pause();
+            activeAudio = null;
+        }
+        if (objectUrl) {
+            URL.revokeObjectURL(objectUrl);
+            objectUrl = null;
+        }
+    };
+
+    const finish = () => {
+        cleanup();
+        if (!stopped && onEnd) onEnd();
+    };
+
+    (async () => {
+        try {
+            const response = await fetch(`${API_BASE}/api/interviews/tts`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'bypass-tunnel-reminder': 'true' },
+                body: JSON.stringify({ text: text.slice(0, 1000) }),
+            });
+            if (stopped) return;
+            if (!response.ok) throw new Error('TTS failed');
+            const blob = await response.blob();
+            if (stopped) return;
+            if (blob.size < 100) throw new Error('Empty audio');
+            objectUrl = URL.createObjectURL(blob);
+            activeAudio = new Audio(objectUrl);
+            activeAudio.onended = finish;
+            activeAudio.onerror = () => {
+                cleanup();
+                if (!stopped) speakWithBrowserSpeech(text, onEnd);
+            };
+            await activeAudio.play();
+        } catch {
+            cleanup();
+            if (!stopped) speakWithBrowserSpeech(text, onEnd);
+        }
+    })();
+
+    return {
+        stop: () => {
+            stopped = true;
+            cleanup();
+            if (typeof window !== 'undefined' && window.speechSynthesis) {
+                window.speechSynthesis.cancel();
+            }
+        },
+    };
+}
+
 // Play TTS via backend (female voice MP3)
 export async function playTTS(text: string): Promise<void> {
-    try {
-        const response = await fetch(`${API_BASE}/api/interviews/tts`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'bypass-tunnel-reminder': 'true' },
-            body: JSON.stringify({ text: text.slice(0, 1000) }),
-        });
-        if (!response.ok) throw new Error('TTS failed');
-        const blob = await response.blob();
-        if (blob.size < 100) throw new Error('Empty audio');
-        const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
-        audio.onended = () => URL.revokeObjectURL(url);
-        await audio.play();
-    } catch {
-        // Fallback: Web Speech API
-        if (typeof window !== 'undefined' && window.speechSynthesis) {
-            const utterance = new SpeechSynthesisUtterance(text);
-            utterance.pitch = 1.15;
-            utterance.rate = 0.92;
-            const voices = window.speechSynthesis.getVoices();
-            utterance.voice = voices.find(v =>
-                v.name.includes('Samantha') || v.name.includes('Karen') ||
-                v.name.includes('Victoria') || v.name.includes('Zira') ||
-                v.lang === 'en-GB'
-            ) || voices.find(v => v.lang.startsWith('en')) || voices[0];
-            window.speechSynthesis.speak(utterance);
-        }
-    }
+    return new Promise((resolve) => {
+        speakWithTTS(text, resolve);
+    });
 }
 
 // Send OTP

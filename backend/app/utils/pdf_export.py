@@ -145,23 +145,25 @@ def generate_pdf_report(candidate_name: str, position: str, report: dict) -> byt
     story.append(HRFlowable(width="100%", thickness=2, color=PRIMARY, spaceAfter=14))
 
     # --- 2. Executive Scorecards Grid ---
-    overall_raw = report.get("overall_score", 0)
-    try:
-        overall = float(overall_raw)
-    except (ValueError, TypeError):
-        overall = 0.0
-
-    # Ensure technical / communication / problem-solving scale correctly (0-10 or 0-100)
     def normalize_score(s):
+        if s is None:
+            return None
         try:
             val = float(s)
             return val * 10 if val <= 10 else val
         except (ValueError, TypeError):
-            return 70.0
+            return None
 
-    tech_norm = normalize_score(report.get("technical_score", 7.5))
-    comm_norm = normalize_score(report.get("communication_score", 8.0))
-    prob_norm = normalize_score(report.get("problem_solving_score") or report.get("depth_score", 7.5))
+    try:
+        overall = float(report["overall_score"])
+    except (KeyError, ValueError, TypeError):
+        overall = None
+    tech_norm = normalize_score(report.get("technical_score"))
+    comm_norm = normalize_score(report.get("communication_score"))
+    problem_solving_score = report.get("problem_solving_score")
+    if problem_solving_score is None:
+        problem_solving_score = report.get("depth_score")
+    prob_norm = normalize_score(problem_solving_score)
     hiring_rec = str(report.get("recommendation") or report.get("verdict") or "Hire").strip()
 
     def make_score_box(title, val_str, color, subtitle=""):
@@ -177,9 +179,9 @@ def generate_pdf_report(candidate_name: str, position: str, report: dict) -> byt
     score_grid = Table(
         [
             [
-                make_score_box("Overall Score", f"{overall:.0f}/100", _score_color(overall), "Weighted Assessment"),
-                make_score_box("Technical Depth", f"{tech_norm:.0f}/100", _score_color(tech_norm), "Code & Architecture"),
-                make_score_box("Communication", f"{comm_norm:.0f}/100", _score_color(comm_norm), "Clarity & Structure"),
+                make_score_box("Overall Score", f"{overall:.0f}/100" if overall is not None else "N/A", _score_color(overall) if overall is not None else TEXT_MUTED, "Weighted Assessment"),
+                make_score_box("Technical Depth", f"{tech_norm:.0f}/100" if tech_norm is not None else "N/A", _score_color(tech_norm) if tech_norm is not None else TEXT_MUTED, "Code & Architecture"),
+                make_score_box("Communication", f"{comm_norm:.0f}/100" if comm_norm is not None else "N/A", _score_color(comm_norm) if comm_norm is not None else TEXT_MUTED, "Clarity & Structure"),
                 make_score_box("Recommendation", hiring_rec, _rec_color(hiring_rec), "Final Verdict"),
             ]
         ],

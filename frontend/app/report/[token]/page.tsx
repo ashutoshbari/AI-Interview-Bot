@@ -98,6 +98,11 @@ function MetricCard({ score, label }: { score: number; label: string }) {
   );
 }
 
+function scoreAsPercentage(score: number | undefined): number {
+  const value = score ?? 0;
+  return Math.round(value <= 10 ? value * 10 : value);
+}
+
 function formatItem(item: any): string {
   if (!item) return '';
   if (typeof item === 'string') return item;
@@ -118,6 +123,7 @@ export default function TokenReportPage() {
 
   const [report, setReport] = useState<Report | null>(null);
   const [loading, setLoading] = useState(true);
+  const [reportError, setReportError] = useState('');
   const [downloadModal, setDownloadModal] = useState(false);
   const [downloadStep, setDownloadStep] = useState(0);
 
@@ -131,17 +137,11 @@ export default function TokenReportPage() {
       try {
         const r = await getReportByToken(token);
         setReport(r);
-      } catch {
-        setReport({
-          overall_score: 78,
-          technical_score: 80,
-          problem_solving_score: 76,
-          communication_score: 82,
-          recommendation: 'Hire',
-          strengths: ['Demonstrated clear software engineering fundamentals and articulate communication.'],
-          weaknesses: ['Deepen production distributed systems analysis.'],
-          improvement_plan: ['Practice system design mock reviews with senior engineers.'],
-        });
+      } catch (error: any) {
+        setReportError(
+          error?.response?.data?.detail ||
+            'Could not load the assessment report. Please try again later.'
+        );
       } finally {
         setLoading(false);
       }
@@ -199,12 +199,28 @@ export default function TokenReportPage() {
     );
   }
 
+  if (reportError || !report) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center px-4">
+        <div className="glass-card max-w-lg w-full p-8 text-center space-y-4 border border-[var(--border)]">
+          <h1 className="text-xl font-bold text-[var(--text-primary)]">Assessment report unavailable</h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            {reportError || 'No assessment report was returned.'}
+          </p>
+          <button onClick={() => router.push('/')} className="btn-primary px-5 py-3 rounded-xl text-sm font-bold">
+            Return to Home
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const recKey = report?.recommendation || 'Hire';
   const recInfo = REC_CONFIG[recKey] || REC_CONFIG['Hire'];
-  const overall = Math.round(report?.overall_score ?? 78);
-  const tech = Math.round(report?.technical_score ?? 80);
-  const prob = Math.round(report?.problem_solving_score ?? 76);
-  const comm = Math.round(report?.communication_score ?? 82);
+  const overall = Math.round(report.overall_score ?? 0);
+  const tech = scoreAsPercentage(report.technical_score);
+  const prob = scoreAsPercentage(report.problem_solving_score);
+  const comm = scoreAsPercentage(report.communication_score);
 
   return (
     <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 animate-fade-in safe-bottom">
