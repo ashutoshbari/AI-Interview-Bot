@@ -102,6 +102,8 @@ export default function TokenInterviewPage() {
   const answerRef = useRef('');
   const currentQuestionRef = useRef<Question | null>(null);
   const speechPlaybackRef = useRef<ReturnType<typeof speakWithTTS> | null>(null);
+  const isVoiceModeRef = useRef(isVoiceMode);
+  isVoiceModeRef.current = isVoiceMode;
 
   useEffect(() => {
     answerRef.current = answer;
@@ -235,7 +237,7 @@ export default function TokenInterviewPage() {
   }, []);
 
   const startListening = useCallback(async () => {
-    if (isProcessingRef.current) return;
+    if (isProcessingRef.current || !isVoiceModeRef.current) return;
 
     setLiveTranscript('');
     setAnswer('');
@@ -288,7 +290,7 @@ export default function TokenInterviewPage() {
 
     recognition.onerror = () => {};
     recognition.onend = () => {
-      if (isListening && !isProcessingRef.current) {
+      if (isVoiceModeRef.current && isListening && !isProcessingRef.current) {
         try {
           recognition.start();
         } catch {}
@@ -408,7 +410,7 @@ export default function TokenInterviewPage() {
           setLiveTranscript('');
 
           speak(nextQ.question, () => {
-            if (isVoiceMode && !isMuted) {
+            if (isVoiceModeRef.current && !isMuted) {
               startListening();
             }
           });
@@ -494,7 +496,7 @@ export default function TokenInterviewPage() {
     try {
       const res = await clarifyQuestionByToken(token, question.question, clarifyQuery.trim());
       speak(res.ai_response, () => {
-        if (isVoiceMode && !isMuted) startListening();
+        if (isVoiceModeRef.current && !isMuted) startListening();
       });
     } catch {}
     setIsClarifying(false);
@@ -906,8 +908,14 @@ export default function TokenInterviewPage() {
             </button>
             <button
               onClick={() => {
-                setIsVoiceMode((v) => !v);
+                const nextVoiceMode = !isVoiceMode;
+                isVoiceModeRef.current = nextVoiceMode;
+                setIsVoiceMode(nextVoiceMode);
                 stopListening();
+                if (!nextVoiceMode) {
+                  stopSpeaking();
+                  setTimerActive(false);
+                }
               }}
               className="px-3 py-2 rounded-xl text-xs font-bold bg-[var(--surface-hover)] text-[var(--text-secondary)]"
             >

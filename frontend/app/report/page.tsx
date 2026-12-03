@@ -160,32 +160,13 @@ function ReportContent() {
 
   const [report, setReport] = useState<Report | null>(null);
   const [loading, setLoading] = useState(true);
+  const [reportError, setReportError] = useState('');
   const [downloadModal, setDownloadModal] = useState(false);
   const [downloadStep, setDownloadStep] = useState(0);
 
   useEffect(() => {
     if (!candidateId) {
-      // Mock demo data if accessed directly
-      setReport({
-        technical_score: 82,
-        problem_solving_score: 78,
-        communication_score: 85,
-        overall_score: 82,
-        recommendation: 'Hire',
-        strengths: [
-          'Solid understanding of distributed caching and asynchronous event-driven design.',
-          'Articulate explanation of trade-offs between consistency and partition tolerance.',
-          'Strong modular coding discipline and defensive exception handling.',
-        ],
-        weaknesses: [
-          'Could elaborate more on database execution plans and composite indexing strategies.',
-        ],
-        improvement_plan: [
-          'Review PostgreSQL EXPLAIN ANALYZE execution traces for complex query optimization.',
-          'Practice system design estimations for high QPS architectures.',
-        ],
-        upskilling_plan: [],
-      });
+      setReportError('A candidate ID is required to load an assessment scorecard.');
       setLoading(false);
       return;
     }
@@ -194,18 +175,11 @@ function ReportContent() {
       try {
         const r = await getReport(candidateId);
         setReport(r);
-      } catch {
-        // Fallback default
-        setReport({
-          technical_score: 75,
-          problem_solving_score: 75,
-          communication_score: 80,
-          overall_score: 77,
-          recommendation: 'Hire',
-          strengths: ['Completed all interview phases successfully.'],
-          weaknesses: ['Deepen architectural trade-offs.'],
-          improvement_plan: ['Practice concise delivery using the STAR format.'],
-        });
+      } catch (error: any) {
+        setReportError(
+          error?.response?.data?.detail ||
+            'Could not load the assessment report. Please try again later.'
+        );
       } finally {
         setLoading(false);
       }
@@ -214,6 +188,7 @@ function ReportContent() {
   }, [candidateId]);
 
   const handleDownloadReport = () => {
+    if (!candidateId) return;
     setDownloadModal(true);
     setDownloadStep(0);
 
@@ -233,7 +208,7 @@ function ReportContent() {
       if (current >= steps.length - 1) {
         clearInterval(interval);
         setTimeout(() => {
-          window.open(getPdfUrl(candidateId || 1), '_blank');
+          window.open(getPdfUrl(candidateId), '_blank');
           setTimeout(() => setDownloadModal(false), 800);
         }, 600);
       }
@@ -275,14 +250,34 @@ function ReportContent() {
     );
   }
 
+  if (reportError || !report) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center px-4">
+        <div className="glass-card max-w-lg w-full p-8 text-center space-y-4 border border-[var(--border)]">
+          <h1 className="text-xl font-bold text-[var(--text-primary)]">Assessment report unavailable</h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            {reportError || 'No assessment report was returned.'}
+          </p>
+          <button onClick={() => router.push('/')} className="btn-primary px-5 py-3 rounded-xl text-sm font-bold">
+            Return to Home
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const recKey = report?.recommendation || 'Hire';
   const recInfo = REC_CONFIG[recKey] || REC_CONFIG['Hire'];
 
-  const techScore = Math.round(report?.technical_score ?? 75);
-  const probScore = Math.round(report?.problem_solving_score ?? 75);
-  const commScore = Math.round(report?.communication_score ?? 80);
+  const scoreAsPercentage = (score: number | undefined) => {
+    const value = score ?? 0;
+    return Math.round(value <= 10 ? value * 10 : value);
+  };
+  const techScore = scoreAsPercentage(report.technical_score);
+  const probScore = scoreAsPercentage(report.problem_solving_score);
+  const commScore = scoreAsPercentage(report.communication_score);
   const overallScore = Math.round(
-    report?.overall_score ?? (techScore + probScore + commScore) / 3
+    report.overall_score ?? (techScore + probScore + commScore) / 3
   );
 
   return (

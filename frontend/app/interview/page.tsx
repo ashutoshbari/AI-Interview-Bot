@@ -93,6 +93,8 @@ function InterviewContent() {
   const currentQuestionRef = useRef<Question | null>(null);
   const orbAnimRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const speechPlaybackRef = useRef<ReturnType<typeof speakWithTTS> | null>(null);
+  const isVoiceModeRef = useRef(isVoiceMode);
+  isVoiceModeRef.current = isVoiceMode;
 
   useEffect(() => {
     answerRef.current = answer;
@@ -151,7 +153,7 @@ function InterviewContent() {
   }, []);
 
   const startListening = useCallback(async () => {
-    if (isProcessingRef.current) return;
+    if (isProcessingRef.current || !isVoiceModeRef.current) return;
 
     setLiveTranscript('');
     setAnswer('');
@@ -172,9 +174,11 @@ function InterviewContent() {
 
     try {
       if (micPermission !== 'granted') {
-        await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((track) => track.stop());
         setMicPermission('granted');
       }
+      if (!isVoiceModeRef.current) return;
     } catch {
       setMicPermission('denied');
       setIsVoiceMode(false);
@@ -224,7 +228,7 @@ function InterviewContent() {
     };
 
     recognition.onend = () => {
-      if (isListening && !isProcessingRef.current) {
+      if (isVoiceModeRef.current && isListening && !isProcessingRef.current) {
         try {
           recognition.start();
         } catch {}
@@ -264,7 +268,7 @@ function InterviewContent() {
               speak("Take your time. I'm listening.", () => {
                 setTimeLeft(25);
                 setTimerActive(true);
-                if (isVoiceMode && !isMuted) startListening();
+                if (isVoiceModeRef.current && !isMuted) startListening();
               });
             } else {
               handleAutoSubmit();
@@ -299,7 +303,7 @@ function InterviewContent() {
         // Automatically speak question, then automatically start listening
         if (isVoiceMode) {
           speak(q.question, () => {
-            if (!isMuted) startListening();
+            if (isVoiceModeRef.current && !isMuted) startListening();
           });
         }
       } else {
@@ -825,8 +829,14 @@ function InterviewContent() {
             {/* Text / Voice Switch */}
             <button
               onClick={() => {
-                setIsVoiceMode((v) => !v);
+                const nextVoiceMode = !isVoiceMode;
+                isVoiceModeRef.current = nextVoiceMode;
+                setIsVoiceMode(nextVoiceMode);
                 stopListening();
+                if (!nextVoiceMode) {
+                  stopSpeaking();
+                  setTimerActive(false);
+                }
               }}
               className="px-3 py-2 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--surface-hover)] text-[var(--text-secondary)]"
             >
