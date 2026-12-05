@@ -32,6 +32,7 @@ export default function Header() {
     { label: 'Verify', href: '/verify', icon: '🔑' },
     { label: 'Interview', href: '/interview', icon: '🎙️' },
     { label: 'Scorecard', href: '/report', icon: '📊' },
+    { label: 'Dashboard', href: '/dashboard', icon: '📋' },
   ];
 
   return (

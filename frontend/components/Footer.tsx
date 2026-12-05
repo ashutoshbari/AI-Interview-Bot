@@ -33,7 +33,7 @@ export default function Footer() {
         {/* Center: Tagline & Copyright */}
         <div className="text-center md:text-right space-y-1">
           <p className="text-xs font-medium text-[var(--text-secondary)]">
-            Intelligent Hiring. Smarter Interviews.
+            Innovation for the Future. • Intelligent Hiring. Smarter Interviews.
           </p>
           <p className="text-[11px] text-[var(--text-muted)]">
             © {new Date().getFullYear()} ASHVANCE TECH. All rights reserved.

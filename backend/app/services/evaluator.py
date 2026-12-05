@@ -5,7 +5,7 @@ from app.config import settings
 from app.utils.ai_utils import openai_safe_call
 
 logger = logging.getLogger(__name__)
-client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY or "placeholder")
 
 
 EVALUATION_PROMPT = """You are a senior technical interviewer with 15+ years of experience.

@@ -464,6 +464,13 @@ function InterviewContent() {
         stopListening();
       }
       setIsListening(false);
+      if (!text || !text.trim()) {
+        setError('No speech detected. Please speak clearly or switch to Text Mode.');
+        if (isVoiceModeRef.current && !isMuted && !isPaused) {
+          startListening();
+        }
+        return;
+      }
       await processSubmission(text);
     } finally {
       setIsTranscribing(false);

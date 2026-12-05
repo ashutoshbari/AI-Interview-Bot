@@ -31,6 +31,8 @@ export async function POST(request: Request) {
         const html = String(body?.html || '');
         const text = String(body?.text || '');
         const sig = String(body?.sig || '');
+        const attachmentBase64 = body?.attachmentBase64 ? String(body.attachmentBase64) : '';
+        const attachmentFilename = body?.attachmentFilename ? String(body.attachmentFilename) : '';
 
         if (!to || !subject || !html) {
             return NextResponse.json({ success: false, error: 'Missing required email fields.' }, { status: 400 });
@@ -40,7 +42,12 @@ export async function POST(request: Request) {
             return NextResponse.json({ success: false, error: 'Unauthorized relay request.' }, { status: 401 });
         }
 
-        const result = await sendSmtpEmail(to, subject, html, text);
+        const attachment =
+            attachmentBase64 && attachmentFilename
+                ? { filename: attachmentFilename, contentBase64: attachmentBase64, mimeType: 'application/pdf' }
+                : undefined;
+
+        const result = await sendSmtpEmail(to, subject, html, text, attachment);
         if (!result.success) {
             return NextResponse.json(
                 { success: false, error: result.error || 'SMTP relay delivery failed.' },

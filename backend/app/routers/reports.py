@@ -86,6 +86,7 @@ async def get_report(
         candidate_name=candidate.name,
         position=candidate.position or "Software Engineer",
         report=report,
+        records=records_dicts,
     )
 
     # Automated Email: Completion Feedback (Strict 1-time delivery)
@@ -132,21 +133,22 @@ async def download_pdf_report(candidate_id: int, db: AsyncSession = Depends(get_
         except (json.JSONDecodeError, TypeError):
             report = None
 
+    records_dicts = [
+        {
+            "question_order": r.question_order,
+            "question_type": r.question_type,
+            "question": r.question,
+            "answer": r.answer,
+            "technical_score": r.technical_score,
+            "clarity_score": r.clarity_score,
+            "depth_score": r.depth_score,
+            "communication_score": r.communication_score,
+            "feedback": r.feedback,
+        }
+        for r in records
+    ]
+
     if not report:
-        records_dicts = [
-            {
-                "question_order": r.question_order,
-                "question_type": r.question_type,
-                "question": r.question,
-                "answer": r.answer,
-                "technical_score": r.technical_score,
-                "clarity_score": r.clarity_score,
-                "depth_score": r.depth_score,
-                "communication_score": r.communication_score,
-                "feedback": r.feedback,
-            }
-            for r in records
-        ]
         report = await generate_final_report(
             candidate_name=candidate.name,
             position=candidate.position or "Software Engineer",
@@ -161,6 +163,7 @@ async def download_pdf_report(candidate_id: int, db: AsyncSession = Depends(get_
         candidate_name=candidate.name,
         position=candidate.position or "Software Engineer",
         report=report,
+        records=records_dicts,
     )
 
     clean_name = candidate.name.replace(" ", "_")

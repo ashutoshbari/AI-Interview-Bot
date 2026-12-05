@@ -11,6 +11,7 @@ import asyncio
 import time
 import hmac
 import hashlib
+import base64
 import httpx
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -111,8 +112,10 @@ def _send_via_email_relay(
     subject: str,
     html_body: str,
     text_body: Optional[str] = None,
+    attachment_bytes: Optional[bytes] = None,
+    attachment_filename: Optional[str] = None,
 ) -> Optional[Tuple[bool, str]]:
-    """Relay email over HTTPS (port 443) via the Vercel frontend email relay."""
+    """Relay email (including optional PDF attachment) over HTTPS (port 443)."""
     relay_url = _get_email_relay_url()
     secret = (
         (getattr(settings, "EMAIL_RELAY_SECRET", "") or "").strip()
@@ -122,18 +125,19 @@ def _send_via_email_relay(
         return None
 
     sig = hmac.new(secret.encode("utf-8"), f"{to}:{subject}".encode("utf-8"), hashlib.sha256).hexdigest()
+    payload: Dict[str, Any] = {
+        "to": to,
+        "subject": subject,
+        "html": html_body,
+        "text": text_body or "",
+        "sig": sig,
+    }
+    if attachment_bytes and attachment_filename:
+        payload["attachmentBase64"] = base64.b64encode(attachment_bytes).decode("ascii")
+        payload["attachmentFilename"] = attachment_filename
+
     try:
-        resp = httpx.post(
-            relay_url,
-            json={
-                "to": to,
-                "subject": subject,
-                "html": html_body,
-                "text": text_body or "",
-                "sig": sig,
-            },
-            timeout=20.0,
-        )
+        resp = httpx.post(relay_url, json=payload, timeout=25.0)
         if 200 <= resp.status_code < 300:
             return True, f"HTTPS relay accepted ({resp.status_code})"
         return False, f"HTTPS relay error {resp.status_code}: {resp.text[:160]}"
@@ -315,10 +319,16 @@ def _send_email_sync(
     except Exception as exc:
         duration = round(time.time() - start_time, 2)
         logger.warning(f"[OTP_EMAIL] SMTP network failure ({type(exc).__name__}): {exc} duration={duration}s — trying HTTPS relay")
-        if not attachment_bytes:
-            relay_res = _send_via_email_relay(to=to, subject=subject, html_body=html_body, text_body=text_body)
-            if relay_res is not None:
-                return relay_res
+        relay_res = _send_via_email_relay(
+            to=to,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+            attachment_bytes=attachment_bytes,
+            attachment_filename=attachment_filename,
+        )
+        if relay_res is not None:
+            return relay_res
         return False, f"Email delivery encountered network failure: {type(exc).__name__}"
 
 

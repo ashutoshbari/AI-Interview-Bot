@@ -130,12 +130,25 @@ async function sendViaHttpApi(
  * Execute an SMTP session on a specific port.
  * Supports both implicit TLS (465) and STARTTLS (587 / 25 / 2525).
  */
+export interface EmailAttachment {
+    filename: string;
+    contentBase64: string;
+    mimeType?: string;
+}
+
 function runSmtpSession(
     host: string,
     port: number,
     user: string,
     pass: string,
-    payload?: { to: string; from: string; subject: string; htmlContent: string; textContent: string },
+    payload?: {
+        to: string;
+        from: string;
+        subject: string;
+        htmlContent: string;
+        textContent: string;
+        attachment?: EmailAttachment;
+    },
     timeoutMs: number = 10000
 ): Promise<EmailResult> {
     const startTime = Date.now();
@@ -288,37 +301,74 @@ function runSmtpSession(
                         case 'data_cmd': {
                             if (!payload) return;
                             phase = 'data_body';
-                            const boundary = `boundary_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+                            const altBoundary = `alt_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+                            const mixedBoundary = `mix_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
                             const messageId = `<${Date.now()}.${crypto.randomBytes(6).toString('hex')}@ashvance.tech>`;
                             const escapeDots = (s: string) => s.replace(/\r?\n\./g, '\r\n..');
 
-                            const rawEmail = [
-                                `From: ASHVANCE TECH <${payload.from}>`,
-                                `To: ${payload.to}`,
-                                `Subject: ${payload.subject}`,
-                                `Date: ${new Date().toUTCString()}`,
-                                `Message-ID: ${messageId}`,
-                                `MIME-Version: 1.0`,
-                                `Content-Type: multipart/alternative; boundary="${boundary}"`,
-                                ``,
-                                `--${boundary}`,
+                            const altPart = [
+                                `--${altBoundary}`,
                                 `Content-Type: text/plain; charset=UTF-8`,
                                 `Content-Transfer-Encoding: 7bit`,
                                 ``,
                                 escapeDots(payload.textContent),
                                 ``,
-                                `--${boundary}`,
+                                `--${altBoundary}`,
                                 `Content-Type: text/html; charset=UTF-8`,
                                 `Content-Transfer-Encoding: 7bit`,
                                 ``,
                                 escapeDots(payload.htmlContent),
                                 ``,
-                                `--${boundary}--`,
-                                `.`,
-                                ``,
-                            ].join('\r\n');
+                                `--${altBoundary}--`,
+                            ];
 
-                            sock.write(rawEmail);
+                            let rawLines: string[];
+                            if (payload.attachment?.contentBase64) {
+                                const wrappedB64 = payload.attachment.contentBase64.replace(/(.{76})/g, '$1\r\n');
+                                const mime = payload.attachment.mimeType || 'application/pdf';
+                                const safeName = payload.attachment.filename.replace(/["\r\n]/g, '_');
+                                rawLines = [
+                                    `From: ASHVANCE TECH <${payload.from}>`,
+                                    `To: ${payload.to}`,
+                                    `Subject: ${payload.subject}`,
+                                    `Date: ${new Date().toUTCString()}`,
+                                    `Message-ID: ${messageId}`,
+                                    `MIME-Version: 1.0`,
+                                    `Content-Type: multipart/mixed; boundary="${mixedBoundary}"`,
+                                    ``,
+                                    `--${mixedBoundary}`,
+                                    `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+                                    ``,
+                                    ...altPart,
+                                    ``,
+                                    `--${mixedBoundary}`,
+                                    `Content-Type: ${mime}; name="${safeName}"`,
+                                    `Content-Transfer-Encoding: base64`,
+                                    `Content-Disposition: attachment; filename="${safeName}"`,
+                                    ``,
+                                    wrappedB64,
+                                    ``,
+                                    `--${mixedBoundary}--`,
+                                    `.`,
+                                    ``,
+                                ];
+                            } else {
+                                rawLines = [
+                                    `From: ASHVANCE TECH <${payload.from}>`,
+                                    `To: ${payload.to}`,
+                                    `Subject: ${payload.subject}`,
+                                    `Date: ${new Date().toUTCString()}`,
+                                    `Message-ID: ${messageId}`,
+                                    `MIME-Version: 1.0`,
+                                    `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+                                    ``,
+                                    ...altPart,
+                                    `.`,
+                                    ``,
+                                ];
+                            }
+
+                            sock.write(rawLines.join('\r\n'));
                             break;
                         }
 
@@ -361,7 +411,8 @@ export async function sendSmtpEmail(
     to: string,
     subject: string,
     htmlContent: string,
-    textContent: string
+    textContent: string,
+    attachment?: EmailAttachment
 ): Promise<EmailResult> {
     const { host, port, user, pass, from } = getSmtpConfig();
     const domain = to.split('@')[1] || 'unknown';
@@ -374,8 +425,10 @@ export async function sendSmtpEmail(
         };
     }
 
-    const httpResult = await sendViaHttpApi(to, subject, htmlContent, textContent);
-    if (httpResult) return httpResult;
+    if (!attachment) {
+        const httpResult = await sendViaHttpApi(to, subject, htmlContent, textContent);
+        if (httpResult) return httpResult;
+    }
 
     console.log(`[OTP_EMAIL] send_started=true target_domain=${domain} provider=smtp port=${port}`);
 
@@ -388,7 +441,7 @@ export async function sendSmtpEmail(
             p,
             user,
             pass,
-            { to, from, subject, htmlContent, textContent },
+            { to, from, subject, htmlContent, textContent, attachment },
             10000
         );
         if (res.success) {
