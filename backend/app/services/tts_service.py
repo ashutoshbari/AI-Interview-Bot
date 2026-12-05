@@ -145,35 +145,116 @@ def build_viseme_timeline(text: str, total_duration_ms: int) -> List[Dict[str, A
     return timeline
 
 
+def build_viseme_timeline_from_words(
+    word_boundaries: List[Dict[str, Any]],
+    total_duration_ms: int,
+) -> List[Dict[str, Any]]:
+    """
+    Build an exact phoneme-viseme timeline anchored to neural WordBoundary timestamps.
+    Places `sil` gaps in exact inter-word / sentence pauses so lip movement never drifts.
+    """
+    if not word_boundaries:
+        return []
+
+    timeline: List[Dict[str, Any]] = []
+    cursor_ms = 0
+
+    for wb in word_boundaries:
+        w_start = int(wb["time_ms"])
+        w_dur = max(40, int(wb["duration_ms"]))
+        word = wb["text"]
+
+        if w_start > cursor_ms + 25:
+            timeline.append({
+                "time_ms": cursor_ms,
+                "duration_ms": w_start - cursor_ms,
+                "viseme": "sil",
+                "word": "",
+            })
+
+        vis_list = _word_to_visemes(word)
+        weights = [1.35 if v in ("aa", "E", "ih", "oh", "ou") else 0.9 for v in vis_list]
+        total_w = sum(weights) or 1.0
+        local_cursor = float(w_start)
+
+        for idx, (v, weight) in enumerate(zip(vis_list, weights)):
+            v_dur = max(25, int(round((weight / total_w) * w_dur)))
+            timeline.append({
+                "time_ms": int(round(local_cursor)),
+                "duration_ms": v_dur,
+                "viseme": v,
+                "word": word if idx == 0 else "",
+            })
+            local_cursor += (weight / total_w) * w_dur
+
+        cursor_ms = w_start + w_dur
+
+    if total_duration_ms > cursor_ms + 20:
+        timeline.append({
+            "time_ms": cursor_ms,
+            "duration_ms": total_duration_ms - cursor_ms,
+            "viseme": "sil",
+            "word": "",
+        })
+
+    return timeline
+
+
+async def _edge_tts_synthesize(text: str) -> tuple[bytes, List[Dict[str, Any]]]:
+    """
+    Synthesize natural Indian English female neural speech via edge-tts
+    and capture exact WordBoundary timestamps for lip-sync.
+    """
+    import edge_tts
+
+    voice = getattr(settings, "TTS_VOICE", "en-IN-NeerjaExpressiveNeural") or "en-IN-NeerjaExpressiveNeural"
+    rate = getattr(settings, "TTS_RATE", "-4%") or "-4%"
+    comm = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
+
+    audio_buf = bytearray()
+    word_boundaries: List[Dict[str, Any]] = []
+    async for chunk in comm.stream():
+        ctype = chunk.get("type")
+        if ctype == "audio":
+            audio_buf.extend(chunk["data"])
+        elif ctype == "WordBoundary":
+            word_boundaries.append({
+                "time_ms": int(chunk["offset"]) // 10000,
+                "duration_ms": int(chunk["duration"]) // 10000,
+                "text": chunk.get("text", ""),
+            })
+
+    return bytes(audio_buf), word_boundaries
+
+
 async def synthesize_speech(text: str) -> bytes:
     """
     Convert text to speech audio (MP3 bytes).
-    Primary: gTTS (Google Text-to-Speech, free, reliable female voice)
-    Fallback: Returns empty bytes if both fail.
+    Primary: edge-tts neural female voice (en-IN-NeerjaExpressiveNeural)
+    Fallback: gTTS -> Gemini TTS -> empty bytes (Web Speech API)
     """
+    try:
+        audio_bytes, _ = await asyncio.wait_for(_edge_tts_synthesize(text), timeout=12.0)
+        if audio_bytes:
+            logger.info(f"[TTS] edge-tts synthesized {len(audio_bytes)} bytes for: {text[:60]}...")
+            return audio_bytes
+    except Exception as e:
+        logger.warning(f"[TTS] edge-tts failed ({type(e).__name__}: {e}); falling back to gTTS")
 
-    def _gtts_synthesize(text: str) -> bytes:
-        """Synchronous gTTS call — runs in thread pool."""
+    def _gtts_synthesize(txt: str) -> bytes:
         from gtts import gTTS
-        tts = gTTS(
-            text=text,
-            lang="en",
-            tld="co.uk",   # British English — sounds sweeter and more professional
-            slow=False,
-        )
+        tts = gTTS(text=txt, lang="en", tld="co.uk", slow=False)
         buf = io.BytesIO()
         tts.write_to_fp(buf)
         buf.seek(0)
         return buf.read()
 
-    # Run synchronous gTTS in a thread pool to avoid blocking the event loop
     try:
         audio_bytes = await asyncio.to_thread(_gtts_synthesize, text)
-        logger.info(f"TTS synthesized {len(audio_bytes)} bytes for text: {text[:60]}...")
+        logger.info(f"[TTS] gTTS fallback synthesized {len(audio_bytes)} bytes for: {text[:60]}...")
         return audio_bytes
     except Exception as e:
         logger.error(f"gTTS synthesis failed: {e}", exc_info=True)
-        # Try Gemini TTS if gTTS fails
         return await _gemini_tts_fallback(text)
 
 
@@ -217,19 +298,38 @@ async def _gemini_tts_fallback(text: str) -> bytes:
 
 async def synthesize_speech_with_visemes(text: str) -> Dict[str, Any]:
     """
-    Generate TTS MP3 audio together with a phoneme-viseme timeline and latency metrics.
+    Generate natural neural TTS MP3 audio together with exact WordBoundary-anchored
+    phoneme-viseme timeline and latency metrics.
     """
     t0 = time.perf_counter()
     speech_session_id = str(uuid.uuid4())
-    audio_bytes = await synthesize_speech(text)
+    audio_bytes = b""
+    word_boundaries: List[Dict[str, Any]] = []
+
+    try:
+        audio_bytes, word_boundaries = await asyncio.wait_for(_edge_tts_synthesize(text), timeout=12.0)
+    except Exception as e:
+        logger.warning(f"[TTS_VISEME] edge-tts failed ({type(e).__name__}: {e}); falling back to gTTS")
+
+    if not audio_bytes:
+        audio_bytes = await synthesize_speech(text)
+
     tts_latency_ms = int(round((time.perf_counter() - t0) * 1000))
-    duration_ms = _estimate_mp3_duration_ms(audio_bytes, text)
-    visemes = build_viseme_timeline(text, duration_ms)
+
+    if word_boundaries:
+        last_wb = word_boundaries[-1]
+        wb_end_ms = int(last_wb["time_ms"]) + int(last_wb["duration_ms"]) + 200
+        duration_ms = max(wb_end_ms, _estimate_mp3_duration_ms(audio_bytes, text))
+        visemes = build_viseme_timeline_from_words(word_boundaries, duration_ms)
+    else:
+        duration_ms = _estimate_mp3_duration_ms(audio_bytes, text)
+        visemes = build_viseme_timeline(text, duration_ms)
+
     audio_b64 = base64.b64encode(audio_bytes).decode("ascii") if audio_bytes else ""
 
     logger.info(
         f"[TTS_VISEME] session={speech_session_id[:8]} latency_ms={tts_latency_ms} "
-        f"duration_ms={duration_ms} visemes={len(visemes)} audio_bytes={len(audio_bytes)}"
+        f"duration_ms={duration_ms} visemes={len(visemes)} words={len(word_boundaries)} audio_bytes={len(audio_bytes)}"
     )
     return {
         "speech_session_id": speech_session_id,

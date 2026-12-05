@@ -80,6 +80,7 @@ function InterviewContent() {
   const [isUserSpeaking, setIsUserSpeaking] = useState(false);
   const [pauseCountdown, setPauseCountdown] = useState<number | null>(null);
   const [visemeFrame, setVisemeFrame] = useState<AvatarVisemeFrame | null>(null);
+  const [isPaused, setIsPaused] = useState(false);
 
   // ── UI Modal & Flow State ────────────────────────────────────────────────────
   const [showClarifyModal, setShowClarifyModal] = useState(false);
@@ -152,6 +153,9 @@ function InterviewContent() {
         },
         onAutoplayBlocked: () => {
           setAutoplayBlocked(true);
+        },
+        onLatencyMeasured: ({ ttsLatencyMs, speechSessionId }) => {
+          console.info(`[AvatarTTS] session=${speechSessionId.slice(0, 8)} tts_latency_ms=${ttsLatencyMs}`);
         },
       });
     },
@@ -324,7 +328,25 @@ function InterviewContent() {
   const processSubmission = useCallback(
     async (submittedAnswer: string) => {
       if (isProcessingRef.current || !currentQuestionRef.current) return;
-      if (!submittedAnswer.trim()) {
+      const trimmed = submittedAnswer.trim();
+
+      // Handle natural repeat-question request without advancing
+      const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+      if (
+        trimmed &&
+        wordCount <= 12 &&
+        /\b(repeat( that| the question)?|say (that|it) again|didn'?t (catch|hear)|pardon)\b/i.test(trimmed)
+      ) {
+        stopListening();
+        setAnswer('');
+        setLiveTranscript('');
+        speak(`Of course. Here is the question again. ${currentQuestionRef.current.question}`, () => {
+          if (isVoiceModeRef.current && !isMuted) startListening();
+        });
+        return;
+      }
+
+      if (!trimmed) {
         submittedAnswer = '[No answer provided — response interval elapsed]';
       }
 
@@ -858,7 +880,7 @@ function InterviewContent() {
           </div>
 
           {/* Secondary Controls Bar */}
-          <div className="glass-panel rounded-2xl p-3 flex items-center justify-between gap-2 border border-[var(--border)]">
+          <div className="glass-panel rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 border border-[var(--border)]">
             {/* Mute AI Audio */}
             <button
               onClick={() => {
@@ -875,6 +897,42 @@ function InterviewContent() {
               {isMuted ? '🔇 Muted' : '🔊 Voice On'}
             </button>
 
+            {/* Pause / Resume Listening */}
+            <button
+              onClick={() => {
+                if (isPaused) {
+                  setIsPaused(false);
+                  if (isVoiceModeRef.current && !isMuted) startListening();
+                } else {
+                  setIsPaused(true);
+                  stopSpeaking();
+                  stopListening();
+                }
+              }}
+              className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all ${
+                isPaused
+                  ? 'bg-amber-500/15 border-amber-500/30 text-amber-500'
+                  : 'bg-[var(--surface-hover)] border-[var(--border)] text-[var(--text-secondary)]'
+              }`}
+            >
+              {isPaused ? '▶ Resume' : '⏸ Pause'}
+            </button>
+
+            {/* Repeat Question */}
+            <button
+              onClick={() => {
+                if (!question) return;
+                stopListening();
+                speak(question.question, () => {
+                  if (isVoiceModeRef.current && !isMuted && !isPaused) startListening();
+                });
+              }}
+              disabled={!question || aiState === 'speaking'}
+              className="px-3 py-2 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--surface-hover)] text-[var(--text-secondary)] disabled:opacity-40"
+            >
+              🔁 Repeat
+            </button>
+
             {/* Text / Voice Switch */}
             <button
               onClick={() => {
@@ -885,11 +943,13 @@ function InterviewContent() {
                 if (!nextVoiceMode) {
                   stopSpeaking();
                   setTimerActive(false);
+                } else if (!isPaused) {
+                  startListening();
                 }
               }}
               className="px-3 py-2 rounded-xl text-xs font-bold border border-[var(--border)] bg-[var(--surface-hover)] text-[var(--text-secondary)]"
             >
-              {isVoiceMode ? '⌨️ Text Mode' : '🎙️ Voice Mode'}
+              {isVoiceMode ? '⌨️ Text' : '🎙️ Voice'}
             </button>
 
             {/* Clarification Button */}

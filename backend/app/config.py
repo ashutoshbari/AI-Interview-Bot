@@ -63,8 +63,10 @@ class Settings(BaseSettings):
 
     # ── TTS (Text-to-Speech) ───────────────────────────────────────────────────
     TTS_LANGUAGE: str = "en"
-    TTS_TLD: str = "co.uk"       # British English — sweeter, more professional female voice
+    TTS_TLD: str = "co.uk"       # Fallback gTTS accent
     TTS_SLOW: bool = False
+    TTS_VOICE: str = "en-IN-NeerjaExpressiveNeural"  # Natural Indian English female neural voice
+    TTS_RATE: str = "-4%"                            # Calm, conversational interview pace
 
     # ── WebSocket ──────────────────────────────────────────────────────────────
     WS_HEARTBEAT_INTERVAL: int = 30  # seconds

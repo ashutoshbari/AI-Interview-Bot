@@ -14,18 +14,49 @@ interface FemaleInterviewerAvatarProps {
   isUserSpeaking?: boolean;
 }
 
-const STATE_BADGE: Record<AvatarAIState, { label: string; dot: string; ring: string }> = {
-  speaking:   { label: 'Speaking',   dot: 'bg-purple-400 animate-pulse', ring: 'ring-purple-500/60 shadow-purple-500/25' },
-  listening:  { label: 'Listening',  dot: 'bg-cyan-400 animate-ping',    ring: 'ring-cyan-400/60 shadow-cyan-500/20' },
-  thinking:   { label: 'Thinking',   dot: 'bg-amber-400 animate-pulse',  ring: 'ring-amber-400/50 shadow-amber-500/20' },
-  processing: { label: 'Evaluating', dot: 'bg-indigo-400 animate-spin',  ring: 'ring-indigo-400/50 shadow-indigo-500/20' },
-  idle:       { label: 'Ready',      dot: 'bg-emerald-400',              ring: 'ring-slate-400/30 shadow-slate-900/20' },
+const STATE_BADGE: Record<AvatarAIState, { label: string; dot: string; ring: string; statusText: string }> = {
+  speaking: {
+    label: 'Speaking',
+    dot: 'bg-purple-400 animate-pulse',
+    ring: 'ring-purple-500/60 shadow-purple-500/25',
+    statusText: 'AI Interviewer is speaking...',
+  },
+  listening: {
+    label: 'Listening',
+    dot: 'bg-cyan-400 animate-ping',
+    ring: 'ring-cyan-400/60 shadow-cyan-500/20',
+    statusText: 'Listening to your response...',
+  },
+  thinking: {
+    label: 'Thinking',
+    dot: 'bg-amber-400 animate-pulse',
+    ring: 'ring-amber-400/50 shadow-amber-500/20',
+    statusText: 'Preparing next question...',
+  },
+  processing: {
+    label: 'Processing',
+    dot: 'bg-indigo-400 animate-spin',
+    ring: 'ring-indigo-400/50 shadow-indigo-500/20',
+    statusText: 'Evaluating your answer...',
+  },
+  idle: {
+    label: 'Ready',
+    dot: 'bg-emerald-400',
+    ring: 'ring-slate-400/30 shadow-slate-900/20',
+    statusText: 'AI Interviewer Ready',
+  },
 };
 
+const STATE_PILLS: Array<{ key: AvatarAIState; label: string; icon: string }> = [
+  { key: 'speaking', label: 'Speaking', icon: '🗣️' },
+  { key: 'listening', label: 'Listening', icon: '🎙️' },
+  { key: 'thinking', label: 'Thinking', icon: '✨' },
+  { key: 'processing', label: 'Processing', icon: '⚙️' },
+];
+
 /**
- * Photorealistic Female AI Interviewer Avatar driven by real-time
- * phoneme/viseme timelines and Web Audio amplitude on an HTML5 Canvas.
- * Falls back gracefully to a static portrait if canvas/image fails.
+ * Photorealistic Female AI Interviewer Avatar ("Ananya Sharma") driven at 60fps by
+ * neural WordBoundary phoneme/viseme timelines and Web Audio amplitude on an HTML5 Canvas.
  */
 export default function FemaleInterviewerAvatar({
   aiState,
@@ -40,7 +71,6 @@ export default function FemaleInterviewerAvatar({
   const [imageReady, setImageReady] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
 
-  // Smoothly interpolated animation state refs (60fps without React re-renders)
   const targetRef = useRef({
     jawOpen: 0,
     lipWidth: 1,
@@ -96,32 +126,31 @@ export default function FemaleInterviewerAvatar({
     if (!ctx) return;
 
     let rafId = 0;
-    let nextBlinkAt = performance.now() + 2600;
-    let blinkProgress = 0; // 0 = open, 1 = closed
+    let nextBlinkAt = performance.now() + 2500;
+    let blinkProgress = 0;
 
     const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
     const render = (now: number) => {
       const w = canvas.width;
       const h = canvas.height;
-      const { aiState: st, stage: stg } = stateRef.current;
+      const { aiState: st, stage: stg, isUserSpeaking: userTalk } = stateRef.current;
 
-      // Smoothly interpolate mouth/viseme parameters
       const tgt = targetRef.current;
       const cur = currentRef.current;
-      const smooth = st === 'speaking' ? 0.36 : 0.22;
+      const smooth = st === 'speaking' ? 0.42 : 0.22;
       cur.jawOpen = lerp(cur.jawOpen, tgt.jawOpen, smooth);
       cur.lipWidth = lerp(cur.lipWidth, tgt.lipWidth, smooth);
       cur.lipRound = lerp(cur.lipRound, tgt.lipRound, smooth);
       cur.lipPress = lerp(cur.lipPress, tgt.lipPress, smooth);
       cur.teethVisible = lerp(cur.teethVisible, tgt.teethVisible, smooth);
-      cur.amplitude = lerp(cur.amplitude, tgt.amplitude, 0.3);
+      cur.amplitude = lerp(cur.amplitude, tgt.amplitude, 0.32);
 
-      // Natural blinking cycle every 3-5 seconds
+      // Natural blinking cycle every 2.8-5.2s
       if (now >= nextBlinkAt) {
         const dt = now - nextBlinkAt;
-        if (dt < 160) {
-          blinkProgress = Math.sin((dt / 160) * Math.PI);
+        if (dt < 165) {
+          blinkProgress = Math.sin((dt / 165) * Math.PI);
         } else {
           blinkProgress = 0;
           nextBlinkAt = now + 2800 + Math.random() * 2400;
@@ -130,31 +159,46 @@ export default function FemaleInterviewerAvatar({
         blinkProgress = 0;
       }
 
-      // Subtle natural head breathing & conversational micro-motion
-      const breathY = Math.sin(now / 1500) * 1.4;
+      // Conversational head breathing, speaking emphasis, and attentive listening nod
+      const breathY = Math.sin(now / 1550) * 1.3;
       const speakTilt =
         st === 'speaking'
-          ? Math.sin(now / 520) * 0.008 * (0.4 + cur.amplitude)
+          ? Math.sin(now / 540) * 0.008 * (0.35 + cur.amplitude)
           : st === 'listening'
-          ? Math.sin(now / 2100) * 0.005
+          ? Math.sin(now / 2200) * 0.004
           : 0;
-      const speakNodY =
-        st === 'speaking' ? Math.sin(now / 360) * 1.8 * (0.3 + cur.amplitude) : 0;
+      const headNodY =
+        st === 'speaking'
+          ? Math.sin(now / 380) * 1.7 * (0.25 + cur.amplitude)
+          : st === 'listening' && userTalk
+          ? Math.sin(now / 700) * 1.4
+          : 0;
+
+      // Draw 1024x1024 portrait with cover framing inside 640x480 canvas (4:3)
+      // Slight upward bias (srcY=0..860) keeps head, shoulders, and blazer perfectly framed
+      const srcSize = img.width;
+      const aspect = w / h;
+      const cropW = srcSize;
+      const cropH = srcSize / aspect;
+      const cropY = Math.max(0, (srcSize - cropH) * 0.22);
 
       ctx.clearRect(0, 0, w, h);
       ctx.save();
-      ctx.translate(w / 2, h / 2 + breathY + speakNodY);
+      ctx.translate(w / 2, h / 2 + breathY + headNodY);
       ctx.rotate(speakTilt);
       ctx.scale(1.015, 1.015);
-      ctx.drawImage(img, -w / 2, -h / 2, w, h);
+      ctx.drawImage(img, 0, cropY, cropW, cropH, -w / 2, -h / 2, w, h);
 
-      // Face coordinates in normalized [0..1] space of 1024x1024 portrait
-      const mx = 0; // relative to center (0.5 * w)
-      const my = (0.412 - 0.5) * h; // ~0.412 * h
+      // Map normalized [0..1] portrait coordinates into cropped canvas coordinates
+      const toCanvasX = (nx: number) => (nx - 0.5) * w;
+      const toCanvasY = (ny: number) => ((ny * srcSize - cropY) / cropH - 0.5) * h;
+
+      const mx = toCanvasX(0.5);
+      const my = toCanvasY(0.412);
       const mouthBaseW = w * 0.112;
-      const jawDropPx = cur.jawOpen * h * 0.036;
+      const jawDropPx = cur.jawOpen * h * 0.044;
 
-      // 1. Jaw-drop lower chin slice (authentic skin/chin displacement)
+      // 1. Jaw-drop lower chin slice (authentic chin/jaw motion)
       if (jawDropPx > 0.4) {
         const sx = img.width * 0.41;
         const sy = img.height * 0.415;
@@ -163,7 +207,7 @@ export default function FemaleInterviewerAvatar({
         const dx = -w * 0.09;
         const dy = my + jawDropPx * 0.65;
         const dw = w * 0.18;
-        const dh = h * 0.085;
+        const dh = (sh / cropH) * h;
 
         ctx.save();
         ctx.beginPath();
@@ -173,19 +217,29 @@ export default function FemaleInterviewerAvatar({
         ctx.restore();
       }
 
-      // 2. Interior mouth cavity, teeth, and articulated lips when speaking
+      // 2. Interior oral cavity, teeth, tongue hint, and articulated lips
       if (cur.jawOpen > 0.03 || cur.lipPress > 0.1) {
-        const lipW = mouthBaseW * cur.lipWidth * (1 - cur.lipRound * 0.25);
-        const openH = Math.max(1.5, jawDropPx * 0.92);
+        const lipW = mouthBaseW * cur.lipWidth * (1 - cur.lipRound * 0.26);
+        const openH = Math.max(1.5, jawDropPx * 0.94);
 
         ctx.save();
-        // Oral cavity
         ctx.beginPath();
         ctx.ellipse(mx, my + openH * 0.38, lipW * 0.42, openH * 0.52, 0, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(38, 12, 16, ${Math.min(0.95, 0.35 + cur.jawOpen * 0.75)})`;
+        ctx.fillStyle = `rgba(38, 12, 16, ${Math.min(0.95, 0.35 + cur.jawOpen * 0.78)})`;
         ctx.fill();
 
-        // Subtle upper teeth hint for dental/open visemes (FF, SS, E, ih, aa)
+        // Subtle tongue hint for open vowels
+        if (cur.jawOpen > 0.35 && openH > 5) {
+          ctx.save();
+          ctx.clip();
+          ctx.fillStyle = 'rgba(165, 76, 82, 0.62)';
+          ctx.beginPath();
+          ctx.ellipse(mx, my + openH * 0.72, lipW * 0.28, openH * 0.28, 0, Math.PI, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Upper teeth for dental/open visemes
         if (cur.teethVisible > 0.15 && openH > 3.5) {
           ctx.save();
           ctx.clip();
@@ -197,8 +251,8 @@ export default function FemaleInterviewerAvatar({
         }
 
         // Upper & lower natural lip contour
-        ctx.strokeStyle = 'rgba(155, 88, 86, 0.78)';
-        ctx.lineWidth = Math.max(2, w * 0.0055);
+        ctx.strokeStyle = 'rgba(155, 88, 86, 0.82)';
+        ctx.lineWidth = Math.max(2, w * 0.0052);
         ctx.beginPath();
         ctx.ellipse(mx, my + openH * 0.38, lipW * 0.45, openH * 0.54, 0, 0, Math.PI * 2);
         ctx.stroke();
@@ -217,11 +271,11 @@ export default function FemaleInterviewerAvatar({
 
       // 3. Natural eyelid blinking
       if (blinkProgress > 0.05) {
-        const leftEyeX = (0.435 - 0.5) * w;
-        const rightEyeX = (0.562 - 0.5) * w;
-        const eyeY = (0.305 - 0.5) * h;
+        const leftEyeX = toCanvasX(0.435);
+        const rightEyeX = toCanvasX(0.562);
+        const eyeY = toCanvasY(0.305);
         const eyeRx = w * 0.029;
-        const eyeRy = h * 0.015 * blinkProgress;
+        const eyeRy = h * 0.019 * blinkProgress;
 
         ctx.save();
         ctx.fillStyle = 'rgba(182, 134, 102, 0.94)';
@@ -251,65 +305,83 @@ export default function FemaleInterviewerAvatar({
   const amp = aiState === 'speaking' ? (visemeFrame?.audioAmplitude ?? 0.4) : isUserSpeaking ? userAudioLevel : 0.1;
 
   return (
-    <div className="glass-card p-4 sm:p-5 flex flex-col gap-3 border border-[var(--border)]">
-      {/* Avatar Video Frame */}
+    <div className="glass-card p-3 sm:p-4 flex flex-col gap-3 border border-[var(--border)]">
+      {/* Corporate Video-Call Avatar Frame */}
       <div
-        className={`relative w-full aspect-square max-h-[380px] mx-auto rounded-2xl overflow-hidden ring-2 shadow-2xl transition-all duration-300 bg-slate-900 ${badge.ring}`}
+        className={`relative w-full aspect-[4/3] max-h-[420px] mx-auto rounded-2xl overflow-hidden ring-2 shadow-2xl transition-all duration-300 bg-slate-950 ${badge.ring}`}
       >
         {!imageFailed ? (
           <canvas
             ref={canvasRef}
-            width={512}
-            height={512}
+            width={640}
+            height={480}
             className="w-full h-full object-cover block"
           />
         ) : (
           <img
             src="/interviewer_avatar.png"
-            alt={`${interviewerName} — ASHVANCE TECH AI Interviewer`}
-            className="w-full h-full object-cover block"
+            alt={`${interviewerName} — AI Interviewer`}
+            className="w-full h-full object-cover object-top block"
           />
         )}
 
-        {/* Top-left Live Status Badge */}
+        {/* Top-left Live Interview Pill */}
         <div className="absolute top-3 left-3 flex items-center gap-2 px-3 py-1 rounded-full bg-slate-950/75 backdrop-blur-md border border-white/15">
-          <span className={`w-2 h-2 rounded-full ${badge.dot}`} />
-          <span className="text-[11px] font-bold tracking-wide text-white uppercase">
-            {badge.label}
+          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          <span className="text-[11px] font-bold tracking-wide text-white">Live Interview</span>
+        </div>
+
+        {/* Top-right AI Transparency Label */}
+        <div className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-slate-950/65 backdrop-blur-md border border-white/10">
+          <span className="text-[10px] font-semibold text-cyan-200">
+            AI Interviewer — {interviewerName}
           </span>
         </div>
 
-        {/* Bottom Identity & Audio-Driven Waveform Overlay */}
-        <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent flex items-end justify-between gap-3">
-          <div>
-            <p className="text-sm font-extrabold text-white leading-tight">{interviewerName}</p>
-            <p className="text-[11px] text-cyan-300 font-medium">
-              ASHVANCE TECH • AI Technical Interviewer
-            </p>
-          </div>
-
-          <div className="flex items-end gap-1 h-6 shrink-0" aria-hidden="true">
-            {[0, 1, 2, 3, 4, 5].map((i) => {
-              const barH =
-                aiState === 'speaking' || (aiState === 'listening' && isUserSpeaking)
-                  ? Math.max(5, Math.round(6 + amp * 18 * (0.5 + 0.5 * Math.sin(i * 1.3 + amp * 8))))
-                  : 4;
-              return (
-                <span
-                  key={i}
-                  className={`w-1 rounded-full transition-all duration-75 ${
-                    aiState === 'speaking'
-                      ? 'bg-purple-400'
-                      : aiState === 'listening'
-                      ? 'bg-cyan-400'
-                      : 'bg-slate-400/50'
-                  }`}
-                  style={{ height: `${barH}px` }}
-                />
-              );
-            })}
+        {/* Bottom-center Speaking / Listening Status & Live Waveform Overlay */}
+        <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-transparent flex flex-col items-center gap-2.5">
+          <div className="inline-flex items-center gap-3 px-4 py-1.5 rounded-full bg-slate-950/80 backdrop-blur-md border border-cyan-400/30 shadow-lg">
+            <span className={`w-2 h-2 rounded-full ${badge.dot}`} />
+            <span className="text-xs font-semibold text-white">{badge.statusText}</span>
+            <div className="flex items-center gap-0.5 h-4" aria-hidden="true">
+              {[0, 1, 2, 3, 4, 5, 6].map((i) => {
+                const barH =
+                  aiState === 'speaking' || (aiState === 'listening' && isUserSpeaking)
+                    ? Math.max(4, Math.round(4 + amp * 12 * (0.45 + 0.55 * Math.sin(i * 1.4 + amp * 9))))
+                    : 3;
+                return (
+                  <span
+                    key={i}
+                    className={`w-0.5 rounded-full transition-all duration-75 ${
+                      aiState === 'speaking' ? 'bg-purple-400' : 'bg-cyan-400'
+                    }`}
+                    style={{ height: `${barH}px` }}
+                  />
+                );
+              })}
+            </div>
           </div>
         </div>
+      </div>
+
+      {/* Four Avatar State Pills (Speaking | Listening | Thinking | Processing) */}
+      <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
+        {STATE_PILLS.map((pill) => {
+          const active = aiState === pill.key;
+          return (
+            <div
+              key={pill.key}
+              className={`px-2 py-1.5 rounded-xl border text-center text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all ${
+                active
+                  ? 'bg-gradient-to-r from-indigo-600/25 to-cyan-500/20 border-cyan-400/50 text-[var(--text-primary)] shadow-sm'
+                  : 'bg-[var(--surface-secondary)] border-[var(--border)] text-[var(--text-muted)] opacity-70'
+              }`}
+            >
+              <span>{pill.icon}</span>
+              <span className="truncate">{pill.label}</span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
