@@ -146,7 +146,12 @@ export interface TTSPlaybackController {
     stop: () => void;
 }
 
-function speakWithBrowserSpeech(text: string, onEnd?: () => void): void {
+export interface TTSOptions {
+    onEnd?: () => void;
+    onAutoplayBlocked?: () => void;
+}
+
+function speakWithBrowserSpeech(text: string, onEnd?: () => void, onBlocked?: () => void): void {
     if (typeof window === 'undefined' || !window.speechSynthesis) {
         if (onEnd) onEnd();
         return;
@@ -170,15 +175,35 @@ function speakWithBrowserSpeech(text: string, onEnd?: () => void): void {
             voices.find((v) => v.lang.startsWith('en')) ||
             voices[0];
         if (naturalVoice) utterance.voice = naturalVoice;
+
         let finished = false;
+        let started = false;
         const done = () => {
             if (!finished) {
                 finished = true;
+                clearTimeout(watchdog);
                 if (onEnd) onEnd();
             }
         };
+        utterance.onstart = () => {
+            started = true;
+        };
         utterance.onend = done;
-        utterance.onerror = done;
+        utterance.onerror = (ev: any) => {
+            if (ev?.error === 'not-allowed' && onBlocked) {
+                onBlocked();
+            }
+            done();
+        };
+
+        // Guard against browsers that silently drop speechSynthesis without firing onend/onerror
+        const watchdog = setTimeout(() => {
+            if (!started && !window.speechSynthesis.speaking) {
+                if (onBlocked) onBlocked();
+                done();
+            }
+        }, 1200);
+
         window.speechSynthesis.speak(utterance);
     } catch {
         if (onEnd) onEnd();
@@ -189,7 +214,10 @@ function speakWithBrowserSpeech(text: string, onEnd?: () => void): void {
  * Play AI voice via backend gTTS (/api/interviews/tts) with automatic fallback
  * to browser Web Speech API, returning a controller to stop playback cleanly.
  */
-export function speakWithTTS(text: string, onEnd?: () => void): TTSPlaybackController {
+export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptions): TTSPlaybackController {
+    const opts: TTSOptions = typeof onEndOrOpts === 'function' ? { onEnd: onEndOrOpts } : (onEndOrOpts || {});
+    const { onEnd, onAutoplayBlocked } = opts;
+
     let stopped = false;
     let activeAudio: HTMLAudioElement | null = null;
     let objectUrl: string | null = null;
@@ -229,12 +257,15 @@ export function speakWithTTS(text: string, onEnd?: () => void): TTSPlaybackContr
             activeAudio.onended = finish;
             activeAudio.onerror = () => {
                 cleanup();
-                if (!stopped) speakWithBrowserSpeech(text, onEnd);
+                if (!stopped) speakWithBrowserSpeech(text, onEnd, onAutoplayBlocked);
             };
             await activeAudio.play();
-        } catch {
+        } catch (err: any) {
             cleanup();
-            if (!stopped) speakWithBrowserSpeech(text, onEnd);
+            if (err?.name === 'NotAllowedError' && onAutoplayBlocked) {
+                onAutoplayBlocked();
+            }
+            if (!stopped) speakWithBrowserSpeech(text, onEnd, onAutoplayBlocked);
         }
     })();
 

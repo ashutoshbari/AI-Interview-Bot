@@ -15,6 +15,7 @@ import {
   CandidateTokenInfo,
   Question,
 } from '@/lib/api';
+import { startVoiceSession, VoiceSessionController } from '@/lib/voice';
 import LoadingState from '@/components/LoadingState';
 
 const STAGE_META: Record<string, { label: string; icon: string; color: string }> = {
@@ -95,7 +96,7 @@ export default function TokenInterviewPage() {
   const [showFinishConfirm, setShowFinishConfirm] = useState(false);
 
   // ── Refs ────────────────────────────────────────────────────────────────────
-  const recognitionRef = useRef<any>(null);
+  const voiceSessionRef = useRef<VoiceSessionController | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isProcessingRef = useRef(false);
@@ -112,7 +113,10 @@ export default function TokenInterviewPage() {
     currentQuestionRef.current = question;
   }, [question]);
 
-  useEffect(() => () => speechPlaybackRef.current?.stop(), []);
+  useEffect(() => () => {
+    speechPlaybackRef.current?.stop();
+    voiceSessionRef.current?.stop();
+  }, []);
 
   // Network offline/online listeners
   useEffect(() => {
@@ -226,12 +230,8 @@ export default function TokenInterviewPage() {
 
   // ── Microphone & Speech Recognition ─────────────────────────────────────────
   const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {}
-      recognitionRef.current = null;
-    }
+    voiceSessionRef.current?.stop();
+    voiceSessionRef.current = null;
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     setIsListening(false);
   }, []);
@@ -239,6 +239,8 @@ export default function TokenInterviewPage() {
   const startListening = useCallback(async () => {
     if (isProcessingRef.current || !isVoiceModeRef.current) return;
 
+    voiceSessionRef.current?.stop();
+    voiceSessionRef.current = null;
     setLiveTranscript('');
     setAnswer('');
     answerRef.current = '';
@@ -246,65 +248,37 @@ export default function TokenInterviewPage() {
     setTimeLeft(RESPONSE_SECONDS);
     setTimerActive(true);
 
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const session = await startVoiceSession({
+      onTranscript: (text) => {
+        setLiveTranscript(text);
+        setAnswer(text);
+        answerRef.current = text;
+      },
+      onAutoSilence: (text) => {
+        if (!isProcessingRef.current) {
+          answerRef.current = text;
+          stopListening();
+          handleAutoSubmit();
+        }
+      },
+      onPermissionDenied: () => {
+        setMicStatus('denied');
+        setIsVoiceMode(false);
+        setIsListening(false);
+        setAiState('idle');
+      },
+    });
 
-    if (!SpeechRecognition) {
-      setIsVoiceMode(false);
+    if (!session) return;
+    if (!isVoiceModeRef.current) {
+      session.stop();
       return;
     }
 
-    const recognition = new SpeechRecognition();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = 'en-IN';
-
-    recognition.onresult = (event: any) => {
-      let finalText = '';
-      let interimText = '';
-      for (let i = 0; i < event.results.length; i++) {
-        if (event.results[i].isFinal) {
-          finalText += event.results[i][0].transcript + ' ';
-        } else {
-          interimText += event.results[i][0].transcript;
-        }
-      }
-
-      const full = (finalText + interimText).trim();
-      setLiveTranscript(full);
-      setAnswer(full);
-      answerRef.current = full;
-
-      if (full.length > MIN_SPEECH_LENGTH) {
-        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-
-        // Auto-submit on 2.4s silence
-        silenceTimerRef.current = setTimeout(() => {
-          if (answerRef.current.trim().length > MIN_SPEECH_LENGTH && !isProcessingRef.current) {
-            stopListening();
-            handleAutoSubmit();
-          }
-        }, SILENCE_TIMEOUT_MS);
-      }
-    };
-
-    recognition.onerror = () => {};
-    recognition.onend = () => {
-      if (isVoiceModeRef.current && isListening && !isProcessingRef.current) {
-        try {
-          recognition.start();
-        } catch {}
-      }
-    };
-
-    recognitionRef.current = recognition;
+    voiceSessionRef.current = session;
     setIsListening(true);
     setAiState('listening');
-
-    try {
-      recognition.start();
-    } catch {}
-  }, [isListening, stopListening]);
+  }, [stopListening]);
 
   // Barge-in: Candidate interruption stops AI speaking
   useEffect(() => {

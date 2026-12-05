@@ -12,6 +12,7 @@ import {
   speakWithTTS,
   Question,
 } from '@/lib/api';
+import { startVoiceSession, VoiceSessionController } from '@/lib/voice';
 import LoadingState from '@/components/LoadingState';
 
 // ── Multi-Stage State Machine Map ─────────────────────────────────────────────
@@ -70,6 +71,9 @@ function InterviewContent() {
   const [micPermission, setMicPermission] = useState<'unknown' | 'granted' | 'denied'>('unknown');
   const [liveTranscript, setLiveTranscript] = useState('');
   const [isListening, setIsListening] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [voiceModeNotice, setVoiceModeNotice] = useState('');
+  const [isTranscribing, setIsTranscribing] = useState(false);
 
   // ── UI Modal & Flow State ────────────────────────────────────────────────────
   const [showClarifyModal, setShowClarifyModal] = useState(false);
@@ -83,7 +87,7 @@ function InterviewContent() {
   const [orbWave, setOrbWave] = useState(0);
 
   // ── Thread-Safe Refs ─────────────────────────────────────────────────────────
-  const recognitionRef = useRef<any>(null);
+  const voiceSessionRef = useRef<VoiceSessionController | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isProcessingRef = useRef(false);
@@ -113,7 +117,10 @@ function InterviewContent() {
     };
   }, []);
 
-  useEffect(() => () => speechPlaybackRef.current?.stop(), []);
+  useEffect(() => () => {
+    speechPlaybackRef.current?.stop();
+    voiceSessionRef.current?.stop();
+  }, []);
 
   // ── TTS: Autonomous AI Speech ────────────────────────────────────────────────
   const speak = useCallback(
@@ -126,9 +133,15 @@ function InterviewContent() {
       }
 
       setAiState('speaking');
-      speechPlaybackRef.current = speakWithTTS(text, () => {
-        setAiState('idle');
-        if (onEnd) onEnd();
+      setAutoplayBlocked(false);
+      speechPlaybackRef.current = speakWithTTS(text, {
+        onEnd: () => {
+          setAiState('idle');
+          if (onEnd) onEnd();
+        },
+        onAutoplayBlocked: () => {
+          setAutoplayBlocked(true);
+        },
       });
     },
     [isMuted]
@@ -142,12 +155,8 @@ function InterviewContent() {
 
   // ── Microphone & Automatic Speech Recognition ────────────────────────────────
   const stopListening = useCallback(() => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {}
-      recognitionRef.current = null;
-    }
+    voiceSessionRef.current?.stop();
+    voiceSessionRef.current = null;
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     setIsListening(false);
   }, []);
@@ -155,94 +164,54 @@ function InterviewContent() {
   const startListening = useCallback(async () => {
     if (isProcessingRef.current || !isVoiceModeRef.current) return;
 
+    voiceSessionRef.current?.stop();
+    voiceSessionRef.current = null;
     setLiveTranscript('');
     setAnswer('');
     answerRef.current = '';
+    setVoiceModeNotice('');
     lastSpeechTimeRef.current = Date.now();
 
     // Start 60s response timer
     setTimeLeft(RESPONSE_SECONDS);
     setTimerActive(true);
 
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      setIsVoiceMode(false);
-      return;
-    }
-
-    try {
-      if (micPermission !== 'granted') {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((track) => track.stop());
-        setMicPermission('granted');
-      }
-      if (!isVoiceModeRef.current) return;
-    } catch {
-      setMicPermission('denied');
-      setIsVoiceMode(false);
-      return;
-    }
-
-    const recognition = new SpeechRecognition();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = 'en-IN';
-
-    recognition.onresult = (event: any) => {
-      let finalText = '';
-      let interimText = '';
-      for (let i = 0; i < event.results.length; i++) {
-        if (event.results[i].isFinal) {
-          finalText += event.results[i][0].transcript + ' ';
-        } else {
-          interimText += event.results[i][0].transcript;
-        }
-      }
-
-      const full = (finalText + interimText).trim();
-      setLiveTranscript(full);
-      setAnswer(full);
-      answerRef.current = full;
-
-      if (full.length > MIN_SPEECH_LENGTH) {
+    const session = await startVoiceSession({
+      onTranscript: (text) => {
+        setLiveTranscript(text);
+        setAnswer(text);
+        answerRef.current = text;
         lastSpeechTimeRef.current = Date.now();
-        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-
-        // Natural silence detection
-        silenceTimerRef.current = setTimeout(() => {
-          if (answerRef.current.trim().length > MIN_SPEECH_LENGTH && !isProcessingRef.current) {
-            stopListening();
-            handleAutoSubmit();
-          }
-        }, SILENCE_TIMEOUT_MS);
-      }
-    };
-
-    recognition.onerror = (err: any) => {
-      if (err.error === 'not-allowed') {
+      },
+      onAutoSilence: (text) => {
+        if (!isProcessingRef.current) {
+          answerRef.current = text;
+          stopListening();
+          handleAutoSubmit();
+        }
+      },
+      onPermissionDenied: () => {
         setMicPermission('denied');
         setIsVoiceMode(false);
-      }
-    };
+        setIsListening(false);
+        setAiState('idle');
+      },
+      onFallbackMode: (reason) => {
+        setVoiceModeNotice(reason);
+      },
+    });
 
-    recognition.onend = () => {
-      if (isVoiceModeRef.current && isListening && !isProcessingRef.current) {
-        try {
-          recognition.start();
-        } catch {}
-      }
-    };
+    if (!session) return;
+    if (!isVoiceModeRef.current) {
+      session.stop();
+      return;
+    }
 
-    recognitionRef.current = recognition;
+    voiceSessionRef.current = session;
+    setMicPermission('granted');
     setIsListening(true);
     setAiState('listening');
-
-    try {
-      recognition.start();
-    } catch {}
-  }, [micPermission, isListening, stopListening]);
+  }, [stopListening]);
 
   // Barge-in: Candidate interruption stops AI speaking
   useEffect(() => {
@@ -292,30 +261,42 @@ function InterviewContent() {
     setLoading(true);
     setError('');
 
-    try {
-      const qs = await getQuestions(candidateId);
-      if (qs && qs.length > 0) {
-        const q = qs[0];
-        setQuestion(q);
-        setQuestionNum(q.question_order);
-        setCurrentStage(q.stage || 'greeting');
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const qs = await getQuestions(candidateId);
+        if (qs && qs.length > 0) {
+          const q = qs[0];
+          setQuestion(q);
+          setQuestionNum(q.question_order);
+          setCurrentStage(q.stage || 'greeting');
 
-        // Automatically speak question, then automatically start listening
-        if (isVoiceMode) {
-          speak(q.question, () => {
-            if (isVoiceModeRef.current && !isMuted) startListening();
-          });
+          // Automatically speak question, then automatically start listening
+          if (isVoiceModeRef.current) {
+            speak(q.question, () => {
+              if (isVoiceModeRef.current && !isMuted) startListening();
+            });
+          }
+        } else {
+          setError('The interview service returned no questions. Please retry.');
         }
-      } else {
-        setError('The interview service returned no questions. Please retry.');
+        setLoading(false);
+        isFetchingRef.current = false;
+        return;
+      } catch (e: any) {
+        const status = e?.response?.status;
+        const isTransient = !status || status >= 500;
+        if (isTransient && attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 2000));
+          continue;
+        }
+        setError(e?.response?.data?.detail || "We're reconnecting your AI interviewer. Your progress is safe.");
       }
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || "We're reconnecting your AI interviewer. Your progress is safe.");
-    } finally {
-      setLoading(false);
-      isFetchingRef.current = false;
     }
-  }, [candidateId, isVoiceMode, speak, startListening, isMuted]);
+
+    setLoading(false);
+    isFetchingRef.current = false;
+  }, [candidateId, speak, startListening, isMuted]);
 
   useEffect(() => {
     fetchQuestion();
@@ -407,10 +388,23 @@ function InterviewContent() {
     processSubmission(answer.trim());
   };
 
-  const handleManualVoiceSubmit = () => {
-    if (isProcessingRef.current) return;
-    stopListening();
-    processSubmission(answerRef.current || answer);
+  const handleManualVoiceSubmit = async () => {
+    if (isProcessingRef.current || isTranscribing) return;
+    setIsTranscribing(true);
+    try {
+      let text = answerRef.current || answer;
+      if (voiceSessionRef.current) {
+        const transcribed = await voiceSessionRef.current.stopAndTranscribe();
+        voiceSessionRef.current = null;
+        if (transcribed) text = transcribed;
+      } else {
+        stopListening();
+      }
+      setIsListening(false);
+      await processSubmission(text);
+    } finally {
+      setIsTranscribing(false);
+    }
   };
 
   // ── Candidate Clarification Mode ─────────────────────────────────────────────
@@ -627,7 +621,34 @@ function InterviewContent() {
           {error && (
             <div className="bg-blue-500/10 border border-blue-500/30 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-blue-400 text-xs">
               <span>{error}</span>
-              <button onClick={() => setError('')} className="font-bold">✕</button>
+              <div className="flex items-center gap-3 shrink-0">
+                {!question && (
+                  <button
+                    onClick={fetchQuestion}
+                    disabled={loading}
+                    className="font-bold underline disabled:opacity-50"
+                  >
+                    {loading ? 'Retrying…' : 'Retry'}
+                  </button>
+                )}
+                <button onClick={() => setError('')} className="font-bold">✕</button>
+              </div>
+            </div>
+          )}
+
+          {autoplayBlocked && question && (
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-amber-500 text-xs">
+              <span>Browser blocked automatic audio playback. Click to hear the AI interviewer.</span>
+              <button
+                onClick={() =>
+                  speak(question.question, () => {
+                    if (isVoiceModeRef.current && !isMuted) startListening();
+                  })
+                }
+                className="px-3 py-1 rounded-full bg-amber-500 text-white font-bold shrink-0"
+              >
+                🔊 Enable AI Voice
+              </button>
             </div>
           )}
 
@@ -739,19 +760,19 @@ function InterviewContent() {
                   <p className="text-[var(--text-muted)] italic text-xs">
                     {aiState === 'speaking'
                       ? 'AI is speaking question. Listening will start automatically...'
-                      : 'Speak into your microphone. Your answer will be transcribed and submitted automatically upon pause.'}
+                      : voiceModeNotice || 'Speak into your microphone. Your answer will be transcribed and submitted automatically upon pause.'}
                   </p>
                 )}
 
                 {isListening && (
-                  <div className="pt-3 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                    <span>⚡ Auto-submits on 2.4s natural silence</span>
+                  <div className="pt-3 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                    <span>{voiceModeNotice ? '🎙️ Recording audio' : '⚡ Auto-submits on 2.6s natural silence'}</span>
                     <button
                       onClick={handleManualVoiceSubmit}
-                      disabled={!answer.trim()}
-                      className="text-xs font-bold text-[var(--primary)] hover:underline disabled:opacity-30"
+                      disabled={isTranscribing}
+                      className="text-xs font-bold text-[var(--primary)] hover:underline disabled:opacity-50"
                     >
-                      Submit Now ➔
+                      {isTranscribing ? 'Transcribing…' : 'Stop & Submit ➔'}
                     </button>
                   </div>
                 )}
