@@ -142,17 +142,84 @@ export async function transcribeAudio(audioBlob: Blob): Promise<TranscriptionRes
     return response.data;
 }
 
+export interface VisemeEvent {
+    time_ms: number;
+    duration_ms: number;
+    viseme: string;
+    word?: string;
+}
+
+export interface AvatarVisemeFrame {
+    viseme: string;
+    word: string;
+    jawOpen: number;      // 0..1
+    lipWidth: number;     // 0.7..1.25
+    lipRound: number;     // 0..1
+    lipPress: number;     // 0..1 (for PP/FF)
+    teethVisible: number; // 0..1
+    audioAmplitude: number; // 0..1
+    speechSessionId: string;
+}
+
 export interface TTSPlaybackController {
     stop: () => void;
+    speechSessionId: string;
 }
 
 export interface TTSOptions {
     onEnd?: () => void;
     onAutoplayBlocked?: () => void;
+    onVisemeFrame?: (frame: AvatarVisemeFrame) => void;
+    onLatencyMeasured?: (metrics: { ttsLatencyMs: number; speechSessionId: string }) => void;
 }
 
-function speakWithBrowserSpeech(text: string, onEnd?: () => void, onBlocked?: () => void): void {
+const VISEME_TARGETS: Record<string, { jawOpen: number; lipWidth: number; lipRound: number; lipPress: number; teethVisible: number }> = {
+    sil: { jawOpen: 0.0, lipWidth: 1.0, lipRound: 0.0, lipPress: 0.0, teethVisible: 0.0 },
+    PP:  { jawOpen: 0.02, lipWidth: 0.92, lipRound: 0.0, lipPress: 0.9, teethVisible: 0.0 },
+    FF:  { jawOpen: 0.14, lipWidth: 1.02, lipRound: 0.0, lipPress: 0.45, teethVisible: 0.65 },
+    TH:  { jawOpen: 0.24, lipWidth: 1.0, lipRound: 0.05, lipPress: 0.0, teethVisible: 0.55 },
+    DD:  { jawOpen: 0.3, lipWidth: 1.02, lipRound: 0.05, lipPress: 0.0, teethVisible: 0.5 },
+    kk:  { jawOpen: 0.38, lipWidth: 0.98, lipRound: 0.1, lipPress: 0.0, teethVisible: 0.35 },
+    CH:  { jawOpen: 0.34, lipWidth: 0.88, lipRound: 0.55, lipPress: 0.0, teethVisible: 0.45 },
+    SS:  { jawOpen: 0.18, lipWidth: 1.1, lipRound: 0.0, lipPress: 0.0, teethVisible: 0.75 },
+    nn:  { jawOpen: 0.22, lipWidth: 1.0, lipRound: 0.05, lipPress: 0.15, teethVisible: 0.3 },
+    RR:  { jawOpen: 0.32, lipWidth: 0.88, lipRound: 0.5, lipPress: 0.0, teethVisible: 0.25 },
+    aa:  { jawOpen: 0.82, lipWidth: 1.08, lipRound: 0.15, lipPress: 0.0, teethVisible: 0.6 },
+    E:   { jawOpen: 0.52, lipWidth: 1.18, lipRound: 0.0, lipPress: 0.0, teethVisible: 0.7 },
+    ih:  { jawOpen: 0.34, lipWidth: 1.16, lipRound: 0.0, lipPress: 0.0, teethVisible: 0.75 },
+    oh:  { jawOpen: 0.62, lipWidth: 0.78, lipRound: 0.85, lipPress: 0.0, teethVisible: 0.2 },
+    ou:  { jawOpen: 0.4, lipWidth: 0.68, lipRound: 0.98, lipPress: 0.0, teethVisible: 0.1 },
+};
+
+const NEUTRAL_FRAME: Omit<AvatarVisemeFrame, 'speechSessionId'> = {
+    viseme: 'sil',
+    word: '',
+    jawOpen: 0,
+    lipWidth: 1,
+    lipRound: 0,
+    lipPress: 0,
+    teethVisible: 0,
+    audioAmplitude: 0,
+};
+
+function base64ToBlob(b64: string, mimeType: string): Blob {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType });
+}
+
+function speakWithBrowserSpeech(
+    text: string,
+    speechSessionId: string,
+    onEnd?: () => void,
+    onBlocked?: () => void,
+    onVisemeFrame?: (frame: AvatarVisemeFrame) => void
+): void {
     if (typeof window === 'undefined' || !window.speechSynthesis) {
+        onVisemeFrame?.({ ...NEUTRAL_FRAME, speechSessionId });
         if (onEnd) onEnd();
         return;
     }
@@ -178,15 +245,39 @@ function speakWithBrowserSpeech(text: string, onEnd?: () => void, onBlocked?: ()
 
         let finished = false;
         let started = false;
+        let rafId: number | null = null;
+        const startTime = performance.now();
+        const words = text.split(/\s+/).filter(Boolean);
+        const estDurationMs = Math.max(1200, (words.length / 2.5) * 1000);
+        const visemeCycle = ['aa', 'DD', 'E', 'PP', 'oh', 'SS', 'ih', 'nn'];
+
+        const pump = () => {
+            if (finished) return;
+            const elapsed = performance.now() - startTime;
+            const idx = Math.floor(elapsed / 110) % visemeCycle.length;
+            const v = VISEME_TARGETS[visemeCycle[idx]] || VISEME_TARGETS.aa;
+            onVisemeFrame?.({
+                viseme: visemeCycle[idx],
+                word: words[Math.min(words.length - 1, Math.floor((elapsed / estDurationMs) * words.length))] || '',
+                ...v,
+                audioAmplitude: 0.45 + 0.35 * Math.abs(Math.sin(elapsed / 95)),
+                speechSessionId,
+            });
+            rafId = requestAnimationFrame(pump);
+        };
+
         const done = () => {
             if (!finished) {
                 finished = true;
                 clearTimeout(watchdog);
+                if (rafId !== null) cancelAnimationFrame(rafId);
+                onVisemeFrame?.({ ...NEUTRAL_FRAME, speechSessionId });
                 if (onEnd) onEnd();
             }
         };
         utterance.onstart = () => {
             started = true;
+            if (onVisemeFrame) rafId = requestAnimationFrame(pump);
         };
         utterance.onend = done;
         utterance.onerror = (ev: any) => {
@@ -206,23 +297,35 @@ function speakWithBrowserSpeech(text: string, onEnd?: () => void, onBlocked?: ()
 
         window.speechSynthesis.speak(utterance);
     } catch {
+        onVisemeFrame?.({ ...NEUTRAL_FRAME, speechSessionId });
         if (onEnd) onEnd();
     }
 }
 
 /**
- * Play AI voice via backend gTTS (/api/interviews/tts) with automatic fallback
- * to browser Web Speech API, returning a controller to stop playback cleanly.
+ * Play AI voice via backend /api/interviews/tts-visemes (MP3 + phoneme/viseme timeline)
+ * synchronized at 60fps with Web Audio amplitude analysis, falling back to Web Speech API.
  */
 export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptions): TTSPlaybackController {
     const opts: TTSOptions = typeof onEndOrOpts === 'function' ? { onEnd: onEndOrOpts } : (onEndOrOpts || {});
-    const { onEnd, onAutoplayBlocked } = opts;
+    const { onEnd, onAutoplayBlocked, onVisemeFrame, onLatencyMeasured } = opts;
+
+    const speechSessionId =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `tts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
     let stopped = false;
     let activeAudio: HTMLAudioElement | null = null;
     let objectUrl: string | null = null;
+    let rafId: number | null = null;
+    let audioCtx: AudioContext | null = null;
 
     const cleanup = () => {
+        if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+        }
         if (activeAudio) {
             activeAudio.onended = null;
             activeAudio.onerror = null;
@@ -233,6 +336,11 @@ export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptio
             URL.revokeObjectURL(objectUrl);
             objectUrl = null;
         }
+        if (audioCtx) {
+            audioCtx.close().catch(() => {});
+            audioCtx = null;
+        }
+        onVisemeFrame?.({ ...NEUTRAL_FRAME, speechSessionId });
     };
 
     const finish = () => {
@@ -242,34 +350,123 @@ export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptio
 
     (async () => {
         try {
-            const response = await fetch(`${API_BASE}/api/interviews/tts`, {
+            const t0 = performance.now();
+            const response = await fetch(`${API_BASE}/api/interviews/tts-visemes`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'bypass-tunnel-reminder': 'true' },
                 body: JSON.stringify({ text: text.slice(0, 1000) }),
             });
             if (stopped) return;
-            if (!response.ok) throw new Error('TTS failed');
-            const blob = await response.blob();
+            if (!response.ok) throw new Error('TTS visemes failed');
+            const data = await response.json();
             if (stopped) return;
-            if (blob.size < 100) throw new Error('Empty audio');
+
+            const ttsLatencyMs = Math.round(performance.now() - t0);
+            onLatencyMeasured?.({ ttsLatencyMs, speechSessionId: data.speech_session_id || speechSessionId });
+
+            if (!data?.audio_base64) throw new Error('Empty audio payload');
+            const blob = base64ToBlob(data.audio_base64, data.mime_type || 'audio/mpeg');
+            if (blob.size < 100) throw new Error('Empty audio blob');
+
             objectUrl = URL.createObjectURL(blob);
             activeAudio = new Audio(objectUrl);
+
+            const rawVisemes: VisemeEvent[] = Array.isArray(data.visemes) ? data.visemes : [];
+            const rawDurationMs: number = Math.max(1, Number(data.duration_ms || 1000));
+
+            // Optional Web Audio analyser for real-time amplitude modulation
+            let analyser: AnalyserNode | null = null;
+            let timeData: Uint8Array<ArrayBuffer> | null = null;
+            try {
+                const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+                if (AudioCtx && activeAudio) {
+                    audioCtx = new AudioCtx();
+                    const src = audioCtx.createMediaElementSource(activeAudio);
+                    analyser = audioCtx.createAnalyser();
+                    analyser.fftSize = 256;
+                    src.connect(analyser);
+                    analyser.connect(audioCtx.destination);
+                    timeData = new Uint8Array(analyser.frequencyBinCount);
+                }
+            } catch {
+                analyser = null;
+            }
+
+            const tickVisemes = () => {
+                if (stopped || !activeAudio) return;
+                if (activeAudio.paused || activeAudio.ended) return;
+
+                const actualDurationMs =
+                    activeAudio.duration && isFinite(activeAudio.duration)
+                        ? activeAudio.duration * 1000
+                        : rawDurationMs;
+                const scale = actualDurationMs / rawDurationMs;
+                const currentMs = activeAudio.currentTime * 1000;
+
+                let amplitude = 0.55;
+                if (analyser && timeData) {
+                    analyser.getByteTimeDomainData(timeData);
+                    let sumSq = 0;
+                    for (let i = 0; i < timeData.length; i++) {
+                        const n = (timeData[i] - 128) / 128;
+                        sumSq += n * n;
+                    }
+                    amplitude = Math.min(1, Math.sqrt(sumSq / timeData.length) * 5.2);
+                }
+
+                // Locate active viseme scaled to actual MP3 duration
+                let activeVis: VisemeEvent | undefined;
+                for (let i = 0; i < rawVisemes.length; i++) {
+                    const start = rawVisemes[i].time_ms * scale;
+                    const end = start + rawVisemes[i].duration_ms * scale;
+                    if (currentMs >= start && currentMs <= end) {
+                        activeVis = rawVisemes[i];
+                        break;
+                    }
+                }
+                const code = activeVis?.viseme || 'sil';
+                const target = VISEME_TARGETS[code] || VISEME_TARGETS.sil;
+                const ampScale = code === 'sil' ? 0 : Math.max(0.35, amplitude);
+
+                onVisemeFrame?.({
+                    viseme: code,
+                    word: activeVis?.word || '',
+                    jawOpen: Math.min(1, target.jawOpen * ampScale),
+                    lipWidth: target.lipWidth,
+                    lipRound: target.lipRound,
+                    lipPress: target.lipPress,
+                    teethVisible: target.teethVisible * ampScale,
+                    audioAmplitude: amplitude,
+                    speechSessionId: data.speech_session_id || speechSessionId,
+                });
+
+                rafId = requestAnimationFrame(tickVisemes);
+            };
+
             activeAudio.onended = finish;
             activeAudio.onerror = () => {
                 cleanup();
-                if (!stopped) speakWithBrowserSpeech(text, onEnd, onAutoplayBlocked);
+                if (!stopped) speakWithBrowserSpeech(text, speechSessionId, onEnd, onAutoplayBlocked, onVisemeFrame);
             };
+
             await activeAudio.play();
+            if (audioCtx && audioCtx.state === 'suspended') {
+                audioCtx.resume().catch(() => {});
+            }
+            if (!stopped && onVisemeFrame) {
+                rafId = requestAnimationFrame(tickVisemes);
+            }
         } catch (err: any) {
             cleanup();
             if (err?.name === 'NotAllowedError' && onAutoplayBlocked) {
                 onAutoplayBlocked();
             }
-            if (!stopped) speakWithBrowserSpeech(text, onEnd, onAutoplayBlocked);
+            if (!stopped) speakWithBrowserSpeech(text, speechSessionId, onEnd, onAutoplayBlocked, onVisemeFrame);
         }
     })();
 
     return {
+        speechSessionId,
         stop: () => {
             stopped = true;
             cleanup();

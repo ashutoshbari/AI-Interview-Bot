@@ -10,9 +10,11 @@ import {
   clarifyQuestion,
   finishInterview,
   speakWithTTS,
+  AvatarVisemeFrame,
   Question,
 } from '@/lib/api';
 import { startVoiceSession, VoiceSessionController } from '@/lib/voice';
+import FemaleInterviewerAvatar from '@/components/FemaleInterviewerAvatar';
 import LoadingState from '@/components/LoadingState';
 
 // ── Multi-Stage State Machine Map ─────────────────────────────────────────────
@@ -77,6 +79,7 @@ function InterviewContent() {
   const [audioLevel, setAudioLevel] = useState(0);
   const [isUserSpeaking, setIsUserSpeaking] = useState(false);
   const [pauseCountdown, setPauseCountdown] = useState<number | null>(null);
+  const [visemeFrame, setVisemeFrame] = useState<AvatarVisemeFrame | null>(null);
 
   // ── UI Modal & Flow State ────────────────────────────────────────────────────
   const [showClarifyModal, setShowClarifyModal] = useState(false);
@@ -129,6 +132,7 @@ function InterviewContent() {
   const speak = useCallback(
     (text: string, onEnd?: () => void) => {
       speechPlaybackRef.current?.stop();
+      setVisemeFrame(null);
       if (isMuted) {
         setAiState('idle');
         if (onEnd) onEnd();
@@ -138,7 +142,11 @@ function InterviewContent() {
       setAiState('speaking');
       setAutoplayBlocked(false);
       speechPlaybackRef.current = speakWithTTS(text, {
+        onVisemeFrame: (frame) => {
+          setVisemeFrame(frame);
+        },
         onEnd: () => {
+          setVisemeFrame(null);
           setAiState('idle');
           if (onEnd) onEnd();
         },
@@ -153,6 +161,7 @@ function InterviewContent() {
   const stopSpeaking = useCallback(() => {
     speechPlaybackRef.current?.stop();
     speechPlaybackRef.current = null;
+    setVisemeFrame(null);
     setAiState('idle');
   }, []);
 
@@ -671,46 +680,14 @@ function InterviewContent() {
             </div>
           )}
 
-          {/* AI Interviewer Avatar / Central Orb */}
-          <div className="glass-card p-6 flex flex-col items-center justify-center text-center space-y-4 relative overflow-hidden">
-            
-            <div className="relative flex items-center justify-center py-2">
-              {/* Outer Pulsing Glow */}
-              <div
-                className={`relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center border-2 ${orbConfig.ring} shadow-2xl transition-all duration-500 bg-gradient-to-br ${orbConfig.bg}`}
-              >
-                {/* Visualizer bars inside Orb */}
-                <div className="flex items-center gap-1.5 h-12">
-                  {[...Array(7)].map((_, i) => {
-                    const waveOffset = Math.abs(Math.sin((orbWave + i * 45) * (Math.PI / 180)));
-                    const height =
-                      aiState === 'listening'
-                        ? `${12 + (isUserSpeaking ? audioLevel * 36 * (0.6 + 0.4 * waveOffset) : waveOffset * 14)}px`
-                        : aiState === 'speaking'
-                        ? `${18 + Math.abs(Math.sin((orbWave + i * 35) * (Math.PI / 180))) * 30}px`
-                        : aiState === 'thinking' || aiState === 'processing'
-                        ? `${14 + Math.abs(Math.sin((orbWave * 2 + i * 60) * (Math.PI / 180))) * 18}px`
-                        : '8px';
-
-                    return (
-                      <div
-                        key={i}
-                        className={`rounded-full w-1.5 transition-all duration-75 ${
-                          aiState === 'listening' && isUserSpeaking ? 'bg-emerald-400' : 'bg-[var(--accent-cyan)]'
-                        }`}
-                        style={{ height, opacity: aiState === 'idle' ? 0.35 : 0.95 }}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {/* AI State Label */}
-            <span className={`text-xs tracking-wider uppercase ${orbConfig.labelColor}`}>
-              {orbConfig.label}
-            </span>
-          </div>
+          {/* Female AI Interviewer Avatar (Lip-Synced) */}
+          <FemaleInterviewerAvatar
+            aiState={aiState}
+            visemeFrame={visemeFrame}
+            stage={currentStage}
+            userAudioLevel={audioLevel}
+            isUserSpeaking={isUserSpeaking}
+          />
 
           {/* Question Text Box */}
           {question && (

@@ -28,12 +28,12 @@ from app.models.interview import Interview
 from app.schemas.interview import (
     QuestionResponse, AnswerSubmit, EvaluationResponse,
     InterviewRecord, TranscriptionResponse, ClarifyRequest, ClarifyResponse,
-    TTSRequest, SuggestionsResponse,
+    TTSRequest, TTSVisemeResponse, SuggestionsResponse,
 )
 from app.services.evaluator import evaluate_answer
 from app.services.question_gen import generate_next_question
 from app.services.transcriber import transcribe_audio
-from app.services.tts_service import synthesize_speech
+from app.services.tts_service import synthesize_speech, synthesize_speech_with_visemes
 from app.services.email_service import email_manager
 from app.utils.ai_utils import openai_safe_call
 from app.config import settings
@@ -451,6 +451,26 @@ async def text_to_speech(payload: TTSRequest):
     except Exception as e:
         logger.error(f"TTS failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"TTS error: {str(e)}")
+
+
+# ── POST /tts-visemes ──────────────────────────────────────────────────────────
+
+@router.post("/tts-visemes", response_model=TTSVisemeResponse)
+async def text_to_speech_with_visemes(payload: TTSRequest):
+    """
+    Generate female AI interviewer speech audio (base64 MP3) together with
+    synchronized phoneme/viseme timing events for real-time lip-sync animation.
+    """
+    if not payload.text or not payload.text.strip():
+        raise HTTPException(status_code=400, detail="Text cannot be empty.")
+
+    text = payload.text.strip()[:1000]
+    try:
+        data = await synthesize_speech_with_visemes(text)
+        return TTSVisemeResponse(**data)
+    except Exception as e:
+        logger.error(f"TTS viseme synthesis failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"TTS viseme error: {str(e)}")
 
 
 # ── POST /clarify ──────────────────────────────────────────────────────────────

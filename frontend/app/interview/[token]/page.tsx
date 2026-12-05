@@ -12,10 +12,12 @@ import {
   clarifyQuestionByToken,
   finishInterviewByToken,
   speakWithTTS,
+  AvatarVisemeFrame,
   CandidateTokenInfo,
   Question,
 } from '@/lib/api';
 import { startVoiceSession, VoiceSessionController } from '@/lib/voice';
+import FemaleInterviewerAvatar from '@/components/FemaleInterviewerAvatar';
 import LoadingState from '@/components/LoadingState';
 
 const STAGE_META: Record<string, { label: string; icon: string; color: string }> = {
@@ -88,6 +90,9 @@ export default function TokenInterviewPage() {
   const [liveTranscript, setLiveTranscript] = useState('');
   const [isListening, setIsListening] = useState(false);
   const [isReconnecting, setIsReconnecting] = useState(false);
+  const [visemeFrame, setVisemeFrame] = useState<AvatarVisemeFrame | null>(null);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [isUserSpeaking, setIsUserSpeaking] = useState(false);
 
   // ── Clarification & Finish Modal ────────────────────────────────────────────
   const [showClarifyModal, setShowClarifyModal] = useState(false);
@@ -207,6 +212,7 @@ export default function TokenInterviewPage() {
   const speak = useCallback(
     (text: string, onEnd?: () => void) => {
       speechPlaybackRef.current?.stop();
+      setVisemeFrame(null);
       if (isMuted) {
         setAiState('idle');
         if (onEnd) onEnd();
@@ -214,9 +220,13 @@ export default function TokenInterviewPage() {
       }
 
       setAiState('speaking');
-      speechPlaybackRef.current = speakWithTTS(text, () => {
-        setAiState('idle');
-        if (onEnd) onEnd();
+      speechPlaybackRef.current = speakWithTTS(text, {
+        onVisemeFrame: (frame) => setVisemeFrame(frame),
+        onEnd: () => {
+          setVisemeFrame(null);
+          setAiState('idle');
+          if (onEnd) onEnd();
+        },
       });
     },
     [isMuted]
@@ -225,6 +235,7 @@ export default function TokenInterviewPage() {
   const stopSpeaking = useCallback(() => {
     speechPlaybackRef.current?.stop();
     speechPlaybackRef.current = null;
+    setVisemeFrame(null);
     setAiState('idle');
   }, []);
 
@@ -253,6 +264,10 @@ export default function TokenInterviewPage() {
         setLiveTranscript(text);
         setAnswer(text);
         answerRef.current = text;
+      },
+      onAudioLevel: (level, speaking) => {
+        setAudioLevel(level);
+        setIsUserSpeaking(speaking);
       },
       onAutoSilence: (text) => {
         if (!isProcessingRef.current) {
@@ -765,15 +780,14 @@ export default function TokenInterviewPage() {
         {/* Left: AI Orb & Question Card */}
         <div className="lg:col-span-7 flex flex-col justify-between gap-4">
           
-          {/* AI Central Orb */}
-          <div className="glass-card p-6 flex flex-col items-center justify-center text-center space-y-3 border border-[var(--border)]">
-            <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full flex items-center justify-center bg-gradient-to-br from-purple-600/40 to-cyan-500/40 border-2 border-cyan-400/60 shadow-2xl ai-orb-speaking">
-              <span className="text-2xl">{aiState === 'listening' ? '🎙️' : aiState === 'speaking' ? '🗣️' : '✦'}</span>
-            </div>
-            <span className="text-xs font-bold tracking-wider uppercase text-[var(--accent-cyan)]">
-              {aiState === 'listening' ? '🎙️ Listening to You...' : aiState === 'speaking' ? '🟣 AI Speaking...' : '🟢 AI Ready'}
-            </span>
-          </div>
+          {/* Female AI Interviewer Avatar (Lip-Synced) */}
+          <FemaleInterviewerAvatar
+            aiState={aiState}
+            visemeFrame={visemeFrame}
+            stage={currentStage}
+            userAudioLevel={audioLevel}
+            isUserSpeaking={isUserSpeaking}
+          />
 
           {/* Question Text */}
           {question && (

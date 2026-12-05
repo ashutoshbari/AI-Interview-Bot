@@ -44,6 +44,23 @@ class TTSRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1000)
 
 
+class VisemeEvent(BaseModel):
+    time_ms: int
+    duration_ms: int
+    viseme: str
+    word: str = ""
+
+
+class TTSVisemeResponse(BaseModel):
+    speech_session_id: str
+    text: str
+    audio_base64: str
+    mime_type: str = "audio/mpeg"
+    duration_ms: int
+    tts_latency_ms: int
+    visemes: List[VisemeEvent] = []
+
+
 # ── Suggestions / Coaching Report ─────────────────────────────────────────────
 
 class StrengthItem(BaseModel):
