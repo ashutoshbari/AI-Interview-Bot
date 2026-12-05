@@ -222,7 +222,7 @@ def check_smtp_health() -> Dict[str, str]:
         }
 
     try:
-        with _connect_smtp_and_login(timeout_sec=10):
+        with _connect_smtp_and_login(timeout_sec=3):
             return {
                 "service": "email",
                 "smtp_connection": "ok",
@@ -238,7 +238,19 @@ def check_smtp_health() -> Dict[str, str]:
             "status": "Authentication rejected by SMTP provider."
         }
     except Exception as exc:
-        logger.error(f"[SMTP_HEALTH] SMTP connection failed: {type(exc).__name__}: {exc}")
+        logger.warning(f"[SMTP_HEALTH] Direct SMTP failed ({type(exc).__name__}); checking HTTPS relay")
+        relay_health_url = _get_email_relay_url().replace("/api/email-relay", "/api/email-health")
+        try:
+            resp = httpx.get(relay_health_url, timeout=6.0)
+            if resp.status_code == 200:
+                return {
+                    "service": "email",
+                    "smtp_connection": "https_relay",
+                    "authentication": "ok",
+                    "status": "ready"
+                }
+        except Exception:
+            pass
         return {
             "service": "email",
             "smtp_connection": "failed",
