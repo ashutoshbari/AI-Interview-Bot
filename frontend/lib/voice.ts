@@ -42,6 +42,7 @@ export async function startVoiceSession(
     }
 
     let active = true;
+    let autoSilenceFired = false;
     let latestTranscript = '';
     let accumulatedFinal = '';
     let hasSpoken = false;
@@ -102,7 +103,8 @@ export async function startVoiceSession(
                             lastCountdownSent = remaining;
                             callbacks.onPauseCountdown?.(remaining);
                         }
-                        if (remaining <= 0 && callbacks.onAutoSilence) {
+                        if (remaining <= 0 && !autoSilenceFired && callbacks.onAutoSilence) {
+                            autoSilenceFired = true;
                             callbacks.onAutoSilence(latestTranscript.trim());
                         }
                     }

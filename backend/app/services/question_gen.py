@@ -190,11 +190,12 @@ STAGE INSTRUCTIONS:
 CRITICAL RULES:
 1. Generate EXACTLY ONE clear, simple question for the current stage.
 2. Use simple, everyday spoken English that is easy to understand when heard out loud (no heavy jargon or long multi-part clauses).
-3. Keep it short: 1 to 2 short sentences (ideally under 25 words), asking about one clear thing at a time.
-4. DO NOT repeat or rephrase any question in "ALL QUESTIONS ALREADY ASKED".
-5. Reference a specific skill or project from the candidate's resume or last answer naturally.
-6. Do NOT output metadata, score rubrics, or markdown fences outside the JSON.
-7. If total answered questions >= {max_questions}, set is_interview_complete to true.
+3. If RECENT INTERVIEW HISTORY has a previous answer, start with a brief, natural 3-5 word acknowledgment of their answer (for example: "Got it, thank you." or "That makes sense.") before asking the next question.
+4. Keep it short: 1 to 2 short sentences (ideally under 25 words), asking about one clear thing at a time.
+5. DO NOT repeat or rephrase any question in "ALL QUESTIONS ALREADY ASKED".
+6. Reference a specific skill or project from the candidate's resume or last answer naturally.
+7. Do NOT output metadata, score rubrics, or markdown fences outside the JSON.
+8. If total answered questions >= {max_questions}, set is_interview_complete to true.
 
 Return ONLY a valid JSON object:
 {{

@@ -11,10 +11,11 @@ import {
   finishInterview,
   speakWithTTS,
   AvatarVisemeFrame,
+  TTSVisemePayload,
   Question,
 } from '@/lib/api';
 import { startVoiceSession, VoiceSessionController } from '@/lib/voice';
-import FemaleInterviewerAvatar from '@/components/FemaleInterviewerAvatar';
+import FemaleInterviewerAvatar, { AvatarAIState } from '@/components/FemaleInterviewerAvatar';
 import LoadingState from '@/components/LoadingState';
 
 // ── Multi-Stage State Machine Map ─────────────────────────────────────────────
@@ -39,8 +40,6 @@ const STAGE_ORDER = [
   'candidate_questions',
 ];
 
-type AIState = 'speaking' | 'listening' | 'thinking' | 'processing' | 'idle';
-
 const RESPONSE_SECONDS = 60;
 const SILENCE_TIMEOUT_MS = 2400; // 2.4s natural silence detection
 const MIN_SPEECH_LENGTH = 12;
@@ -56,7 +55,7 @@ function InterviewContent() {
   const [question, setQuestion] = useState<Question | null>(null);
   const [questionNum, setQuestionNum] = useState(1);
   const [answer, setAnswer] = useState('');
-  const [aiState, setAiState] = useState<AIState>('idle');
+  const [aiState, setAiState] = useState<AvatarAIState>('preparing');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [isComplete, setIsComplete] = useState(false);
@@ -98,6 +97,7 @@ function InterviewContent() {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isProcessingRef = useRef(false);
+  const isSubmittingVoiceRef = useRef(false);
   const isFetchingRef = useRef(false);
   const lastSpeechTimeRef = useRef<number>(0);
   const answerRef = useRef('');
@@ -131,7 +131,7 @@ function InterviewContent() {
 
   // ── TTS: Autonomous AI Speech ────────────────────────────────────────────────
   const speak = useCallback(
-    (text: string, onEnd?: () => void) => {
+    (text: string, onEnd?: () => void, preloaded?: TTSVisemePayload | null) => {
       speechPlaybackRef.current?.stop();
       setVisemeFrame(null);
       if (isMuted) {
@@ -140,9 +140,13 @@ function InterviewContent() {
         return;
       }
 
-      setAiState('speaking');
+      setAiState(preloaded?.audio_base64 ? 'speaking' : 'preparing');
       setAutoplayBlocked(false);
       speechPlaybackRef.current = speakWithTTS(text, {
+        preloaded,
+        onPlaybackStarted: () => {
+          setAiState('speaking');
+        },
         onVisemeFrame: (frame) => {
           setVisemeFrame(frame);
         },
@@ -153,6 +157,7 @@ function InterviewContent() {
         },
         onAutoplayBlocked: () => {
           setAutoplayBlocked(true);
+          setAiState('idle');
         },
         onLatencyMeasured: ({ ttsLatencyMs, speechSessionId }) => {
           console.info(`[AvatarTTS] session=${speechSessionId.slice(0, 8)} tts_latency_ms=${ttsLatencyMs}`);
@@ -284,22 +289,30 @@ function InterviewContent() {
     setError('');
 
     const maxAttempts = 3;
+    setAiState('preparing');
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        const qs = await getQuestions(candidateId);
+        const qs = await getQuestions(candidateId, true);
         if (qs && qs.length > 0) {
           const q = qs[0];
           setQuestion(q);
           setQuestionNum(q.question_order);
           setCurrentStage(q.stage || 'greeting');
 
-          // Automatically speak question, then automatically start listening
+          // Automatically speak question using preloaded neural TTS + WordBoundary visemes
           if (isVoiceModeRef.current) {
-            speak(q.question, () => {
-              if (isVoiceModeRef.current && !isMuted) startListening();
-            });
+            speak(
+              q.question,
+              () => {
+                if (isVoiceModeRef.current && !isMuted) startListening();
+              },
+              q.tts
+            );
+          } else {
+            setAiState('idle');
           }
         } else {
+          setAiState('error');
           setError('The interview service returned no questions. Please retry.');
         }
         setLoading(false);
@@ -309,9 +322,11 @@ function InterviewContent() {
         const status = e?.response?.status;
         const isTransient = !status || status >= 500;
         if (isTransient && attempt < maxAttempts) {
+          setAiState('recovering');
           await new Promise((r) => setTimeout(r, 2000));
           continue;
         }
+        setAiState('error');
         setError(e?.response?.data?.detail || "We're reconnecting your AI interviewer. Your progress is safe.");
       }
     }
@@ -353,20 +368,22 @@ function InterviewContent() {
       isProcessingRef.current = true;
       stopListening();
       setTimerActive(false);
-      setAiState('thinking');
+      setAiState('evaluating');
       setError('');
 
       try {
         const result = await submitAnswer(
           candidateId,
           currentQuestionRef.current.question_order,
-          submittedAnswer
+          submittedAnswer,
+          true
         );
 
-        setAiState('processing');
+        setAiState('thinking');
 
         if (result.interview_complete || !result.next_question) {
           setIsComplete(true);
+          setAiState('completed');
           setCompletedStages(STAGE_ORDER);
           speak(
             "Thank you for completing your interview with ASHVANCE TECH. I will now generate your comprehensive scorecard and assessment report.",
@@ -392,26 +409,20 @@ function InterviewContent() {
           setLiveTranscript('');
           setSilencePromptShown(false);
 
-          // Natural interviewer acknowledgment before the next question
-          const acks = [
-            "Okay, got it. Thank you for sharing that.",
-            "Alright, that makes sense. Let's move to the next question.",
-            "Okay, thank you. That's helpful to know.",
-            "Sounds good. Here is my next question.",
-            "Got it, I appreciate the detail.",
-          ];
-          const ack = acks[nextQ.question_order % acks.length];
-
-          // AI speaks acknowledgment + next question -> automatically listens
-          speak(`${ack} ${nextQ.question}`, () => {
-            if (isVoiceModeRef.current && !isMuted) {
-              startListening();
-            }
-          });
+          // Speak preloaded neural TTS for next question (acknowledgment included) -> auto-listen
+          speak(
+            nextQ.question,
+            () => {
+              if (isVoiceModeRef.current && !isMuted) {
+                startListening();
+              }
+            },
+            nextQ.tts
+          );
         }
       } catch (e: any) {
         setError("We're reconnecting your AI interviewer. Your interview progress is safe.");
-        setAiState('idle');
+        setAiState('recovering');
       } finally {
         isProcessingRef.current = false;
       }
@@ -439,8 +450,10 @@ function InterviewContent() {
   };
 
   const handleManualVoiceSubmit = async () => {
-    if (isProcessingRef.current || isTranscribing) return;
+    if (isProcessingRef.current || isSubmittingVoiceRef.current || isTranscribing) return;
+    isSubmittingVoiceRef.current = true;
     setIsTranscribing(true);
+    setAiState('transcribing');
     try {
       let text = answerRef.current || answer;
       if (voiceSessionRef.current) {
@@ -454,6 +467,7 @@ function InterviewContent() {
       await processSubmission(text);
     } finally {
       setIsTranscribing(false);
+      isSubmittingVoiceRef.current = false;
     }
   };
 
@@ -522,47 +536,6 @@ function InterviewContent() {
   // ── Computed Progress & State ────────────────────────────────────────────────
   const progressPercent = Math.min(100, Math.round((questionNum / Math.max(totalQuestions, 10)) * 100));
   const stageMeta = STAGE_META[currentStage] || STAGE_META.technical;
-  const timerColor = timeLeft > 25 ? 'text-emerald-500' : timeLeft > 10 ? 'text-amber-500' : 'text-red-500';
-  const timerPct = (timeLeft / RESPONSE_SECONDS) * 100;
-
-  // AI Orb state visual config
-  const orbConfig = {
-    idle: {
-      bg: 'from-slate-700/40 to-slate-800/40',
-      glow: 'shadow-slate-500/20',
-      ring: 'border-slate-500/30',
-      label: '🟢 AI Interviewer Ready',
-      labelColor: 'text-emerald-400',
-    },
-    speaking: {
-      bg: 'from-purple-600/50 to-indigo-700/50',
-      glow: 'shadow-purple-500/50',
-      ring: 'border-purple-400/80',
-      label: '🟣 AI is Speaking...',
-      labelColor: 'text-purple-400 font-bold',
-    },
-    listening: {
-      bg: 'from-cyan-600/40 to-blue-700/40',
-      glow: 'shadow-cyan-500/50',
-      ring: 'border-cyan-400/80',
-      label: '🎙️ Listening to You...',
-      labelColor: 'text-cyan-400 font-bold',
-    },
-    thinking: {
-      bg: 'from-amber-600/40 to-yellow-700/40',
-      glow: 'shadow-amber-500/40',
-      ring: 'border-amber-400/80',
-      label: '🟡 Synthesizing Context...',
-      labelColor: 'text-amber-400 font-bold',
-    },
-    processing: {
-      bg: 'from-indigo-600/40 to-cyan-700/40',
-      glow: 'shadow-indigo-500/40',
-      ring: 'border-indigo-400/80',
-      label: '⚙️ Evaluating Response...',
-      labelColor: 'text-indigo-400 font-bold',
-    },
-  }[aiState];
 
   if (generatingReport) {
     return (
@@ -584,11 +557,11 @@ function InterviewContent() {
     return (
       <div className="min-h-[80vh] flex items-center justify-center px-4">
         <LoadingState
-          title="Connecting AI Interview Studio"
+          title="Preparing Your Interviewer"
           messages={[
-            'Loading verified candidate credentials...',
-            'Calibrating question hierarchy...',
-            'Initializing real-time voice pipeline...',
+            'Preparing your interviewer...',
+            'Generating your question...',
+            'Starting the voice session...',
             'AI interviewer ready...',
           ]}
         />
@@ -691,13 +664,17 @@ function InterviewContent() {
               <span>Browser blocked automatic audio playback. Click to hear the AI interviewer.</span>
               <button
                 onClick={() =>
-                  speak(question.question, () => {
-                    if (isVoiceModeRef.current && !isMuted) startListening();
-                  })
+                  speak(
+                    question.question,
+                    () => {
+                      if (isVoiceModeRef.current && !isMuted) startListening();
+                    },
+                    question.tts
+                  )
                 }
                 className="px-3 py-1 rounded-full bg-amber-500 text-white font-bold shrink-0"
               >
-                🔊 Enable AI Voice
+                🔊 Enable Audio &amp; Microphone
               </button>
             </div>
           )}
@@ -727,15 +704,26 @@ function InterviewContent() {
                 {question.question}
               </p>
 
-              {/* Replay speech */}
-              <div className="pt-2">
+              {/* Replay speech & Barge-in Interruption */}
+              <div className="pt-2 flex flex-wrap items-center gap-4">
                 <button
-                  onClick={() => speak(question.question)}
+                  onClick={() => speak(question.question, undefined, question.tts)}
                   disabled={aiState === 'speaking'}
                   className="text-xs text-[var(--text-secondary)] hover:text-[var(--primary)] transition-colors inline-flex items-center gap-1.5 font-medium disabled:opacity-40"
                 >
                   <span>🔁 Replay question voice</span>
                 </button>
+                {aiState === 'speaking' && isVoiceMode && (
+                  <button
+                    onClick={() => {
+                      stopSpeaking();
+                      startListening();
+                    }}
+                    className="text-xs text-amber-500 hover:text-amber-400 transition-colors inline-flex items-center gap-1.5 font-bold"
+                  >
+                    <span>✋ Interrupt &amp; Speak</span>
+                  </button>
+                )}
               </div>
             </div>
           )}

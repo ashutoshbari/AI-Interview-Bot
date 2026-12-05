@@ -17,7 +17,7 @@ import json
 import datetime
 import tempfile
 import aiofiles
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -70,10 +70,21 @@ def _send_interviewer_alert_bg(
 
 # ── GET /questions ─────────────────────────────────────────────────────────────
 
+async def _build_question_tts(text: str) -> TTSVisemeResponse | None:
+    """Safely synthesize neural TTS + WordBoundary visemes without failing the question response."""
+    try:
+        data = await synthesize_speech_with_visemes(text)
+        return TTSVisemeResponse(**data)
+    except Exception as exc:
+        logger.warning(f"[TTS_PREFETCH] Failed safely ({type(exc).__name__}): {exc}")
+        return None
+
+
 @router.get("/{candidate_id}/questions", response_model=list[QuestionResponse])
 async def get_questions(
     candidate_id: int,
     background_tasks: BackgroundTasks,
+    include_tts: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
 ):
     """Return the current active question (or generate the first one)."""
@@ -149,14 +160,17 @@ async def get_questions(
     if not active_qs:
         active_qs = [records[-1]]
 
+    active_r = active_qs[0]
+    tts_payload = await _build_question_tts(active_r.question) if include_tts else None
+
     return [
         QuestionResponse(
-            question_order=r.question_order,
-            question_type=r.question_type or "general",
-            stage=r.stage or "greeting",
-            question=r.question,
+            question_order=active_r.question_order,
+            question_type=active_r.question_type or "general",
+            stage=active_r.stage or "greeting",
+            question=active_r.question,
+            tts=tts_payload,
         )
-        for r in active_qs[:1]
     ]
 
 
@@ -207,6 +221,7 @@ async def submit_answer(
     candidate_id: int,
     payload: AnswerSubmit,
     background_tasks: BackgroundTasks,
+    include_tts: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
 ):
     """Evaluate the submitted answer and generate the next question."""
@@ -322,25 +337,32 @@ async def submit_answer(
         if not question_text:
             question_text = "Can you elaborate on one of the projects you mentioned earlier?"
 
-        next_q_record = Interview(
-            candidate_id=candidate_id,
-            question_order=payload.question_order + 1,
-            question_type=next_q_data.get("type", "general"),
-            stage=new_stage,
-            question=question_text,
-        )
-        db.add(next_q_record)
+        next_order = max((h.question_order for h in history), default=payload.question_order) + 1
+        existing_next = next((h for h in history if h.question_order == next_order), None)
+        if existing_next:
+            next_q_record = existing_next
+        else:
+            next_q_record = Interview(
+                candidate_id=candidate_id,
+                question_order=next_order,
+                question_type=next_q_data.get("type", "general"),
+                stage=new_stage,
+                question=question_text,
+            )
+            db.add(next_q_record)
 
         try:
             candidate.current_stage = new_stage
         except Exception:
             pass  # graceful for older DB schemas
 
+        tts_payload = await _build_question_tts(next_q_record.question) if include_tts else None
         next_q = QuestionResponse(
             question_order=next_q_record.question_order,
             question_type=next_q_record.question_type,
             stage=next_q_record.stage,
             question=next_q_record.question,
+            tts=tts_payload,
         )
 
     elif "error" in next_q_data and not is_complete:
@@ -748,14 +770,15 @@ async def get_interview_records(candidate_id: int, db: AsyncSession = Depends(ge
 async def get_questions_by_token(
     token: str,
     background_tasks: BackgroundTasks,
-    db: AsyncSession = Depends(get_db)
+    include_tts: bool = Query(default=False),
+    db: AsyncSession = Depends(get_db),
 ):
     """Retrieve or generate active question by secure token."""
     cand_result = await db.execute(select(Candidate).where(Candidate.secure_token == token))
     candidate = cand_result.scalar_one_or_none()
     if not candidate:
         raise HTTPException(status_code=404, detail="Interview link not found")
-    return await get_questions(candidate.id, background_tasks, db)
+    return await get_questions(candidate.id, background_tasks, include_tts=include_tts, db=db)
 
 
 @router.post("/token/{token}/answer", response_model=EvaluationResponse)
@@ -763,14 +786,15 @@ async def submit_answer_by_token(
     token: str,
     payload: AnswerSubmit,
     background_tasks: BackgroundTasks,
-    db: AsyncSession = Depends(get_db)
+    include_tts: bool = Query(default=False),
+    db: AsyncSession = Depends(get_db),
 ):
     """Submit candidate response and evaluate by secure token."""
     cand_result = await db.execute(select(Candidate).where(Candidate.secure_token == token))
     candidate = cand_result.scalar_one_or_none()
     if not candidate:
         raise HTTPException(status_code=404, detail="Interview link not found")
-    return await submit_answer(candidate.id, payload, background_tasks, db)
+    return await submit_answer(candidate.id, payload, background_tasks, include_tts=include_tts, db=db)
 
 
 @router.post("/token/{token}/clarify")

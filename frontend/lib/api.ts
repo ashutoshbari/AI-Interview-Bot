@@ -32,6 +32,7 @@ export interface Question {
     question_type: string;
     stage: string;
     question: string;
+    tts?: TTSVisemePayload | null;
 }
 
 export interface EvaluationResponse {
@@ -99,9 +100,11 @@ export async function getCandidateStatus(candidateId: number): Promise<{ status:
     return response.data;
 }
 
-// Get generated questions
-export async function getQuestions(candidateId: number): Promise<Question[]> {
-    const response = await api.get<Question[]>(`/api/interviews/${candidateId}/questions`);
+// Get generated questions (preloads neural TTS + WordBoundary visemes in same round-trip)
+export async function getQuestions(candidateId: number, includeTts: boolean = true): Promise<Question[]> {
+    const response = await api.get<Question[]>(`/api/interviews/${candidateId}/questions`, {
+        params: { include_tts: includeTts },
+    });
     return response.data;
 }
 
@@ -109,12 +112,17 @@ export async function getQuestions(candidateId: number): Promise<Question[]> {
 export async function submitAnswer(
     candidateId: number,
     questionOrder: number,
-    answer: string
+    answer: string,
+    includeTts: boolean = true
 ): Promise<EvaluationResponse> {
-    const response = await api.post<EvaluationResponse>(`/api/interviews/${candidateId}/answer`, {
-        question_order: questionOrder,
-        answer,
-    });
+    const response = await api.post<EvaluationResponse>(
+        `/api/interviews/${candidateId}/answer`,
+        {
+            question_order: questionOrder,
+            answer,
+        },
+        { params: { include_tts: includeTts } }
+    );
     return response.data;
 }
 
@@ -149,6 +157,16 @@ export interface VisemeEvent {
     word?: string;
 }
 
+export interface TTSVisemePayload {
+    speech_session_id: string;
+    text: string;
+    audio_base64: string;
+    mime_type: string;
+    duration_ms: number;
+    tts_latency_ms: number;
+    visemes: VisemeEvent[];
+}
+
 export interface AvatarVisemeFrame {
     viseme: string;
     word: string;
@@ -167,6 +185,8 @@ export interface TTSPlaybackController {
 }
 
 export interface TTSOptions {
+    preloaded?: TTSVisemePayload | null;
+    onPlaybackStarted?: () => void;
     onEnd?: () => void;
     onAutoplayBlocked?: () => void;
     onVisemeFrame?: (frame: AvatarVisemeFrame) => void;
@@ -202,13 +222,213 @@ const NEUTRAL_FRAME: Omit<AvatarVisemeFrame, 'speechSessionId'> = {
     audioAmplitude: 0,
 };
 
-function base64ToBlob(b64: string, mimeType: string): Blob {
+function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
     const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
+    const bytes = new Uint8Array(new ArrayBuffer(bin.length));
     for (let i = 0; i < bin.length; i++) {
         bytes[i] = bin.charCodeAt(i);
     }
-    return new Blob([bytes], { type: mimeType });
+    return bytes;
+}
+
+/**
+ * Decode an MP3 ArrayBuffer offline into a 10ms-resolution RMS amplitude envelope (0..1)
+ * without touching AudioContext.createMediaElementSource (which can mute audio when suspended).
+ */
+async function extractRmsEnvelope(arrayBuffer: ArrayBuffer): Promise<Float32Array | null> {
+    try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return null;
+        const ctx = new AudioCtx();
+        try {
+            const audioBuf = await ctx.decodeAudioData(arrayBuffer.slice(0));
+            const channel = audioBuf.getChannelData(0);
+            const samplesPerBin = Math.max(1, Math.floor(audioBuf.sampleRate * 0.01)); // 10ms bins
+            const numBins = Math.ceil(channel.length / samplesPerBin);
+            const env = new Float32Array(numBins);
+            for (let b = 0; b < numBins; b++) {
+                const start = b * samplesPerBin;
+                const end = Math.min(channel.length, start + samplesPerBin);
+                let sumSq = 0;
+                for (let i = start; i < end; i++) {
+                    sumSq += channel[i] * channel[i];
+                }
+                const rms = Math.sqrt(sumSq / Math.max(1, end - start));
+                env[b] = Math.min(1, rms * 4.8);
+            }
+            return env;
+        } finally {
+            ctx.close().catch(() => {});
+        }
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Play AI voice via backend /api/interviews/tts-visemes (or preloaded payload),
+ * synchronized at 60fps to activeAudio.currentTime + decoded 10ms PCM RMS envelope.
+ */
+export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptions): TTSPlaybackController {
+    const opts: TTSOptions = typeof onEndOrOpts === 'function' ? { onEnd: onEndOrOpts } : (onEndOrOpts || {});
+    const { preloaded, onPlaybackStarted, onEnd, onAutoplayBlocked, onVisemeFrame, onLatencyMeasured } = opts;
+
+    const speechSessionId =
+        preloaded?.speech_session_id ||
+        (typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `tts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+
+    let stopped = false;
+    let activeAudio: HTMLAudioElement | null = null;
+    let objectUrl: string | null = null;
+    let rafId: number | null = null;
+
+    const cleanup = () => {
+        if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+        }
+        if (activeAudio) {
+            activeAudio.onended = null;
+            activeAudio.onerror = null;
+            activeAudio.pause();
+            activeAudio = null;
+        }
+        if (objectUrl) {
+            URL.revokeObjectURL(objectUrl);
+            objectUrl = null;
+        }
+        onVisemeFrame?.({ ...NEUTRAL_FRAME, speechSessionId });
+    };
+
+    const finish = () => {
+        cleanup();
+        if (!stopped && onEnd) onEnd();
+    };
+
+    (async () => {
+        try {
+            const t0 = performance.now();
+            let data: TTSVisemePayload | null =
+                preloaded && preloaded.audio_base64 ? preloaded : null;
+
+            if (!data) {
+                const response = await fetch(`${API_BASE}/api/interviews/tts-visemes`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'bypass-tunnel-reminder': 'true' },
+                    body: JSON.stringify({ text: text.slice(0, 1000) }),
+                });
+                if (stopped) return;
+                if (!response.ok) throw new Error('TTS visemes failed');
+                data = (await response.json()) as TTSVisemePayload;
+            }
+            if (stopped) return;
+
+            const ttsLatencyMs = data.audio_base64 && preloaded
+                ? data.tts_latency_ms
+                : Math.round(performance.now() - t0);
+            onLatencyMeasured?.({ ttsLatencyMs, speechSessionId: data.speech_session_id || speechSessionId });
+
+            if (!data?.audio_base64) throw new Error('Empty audio payload');
+            const bytes = base64ToBytes(data.audio_base64);
+            const blob = new Blob([bytes], { type: data.mime_type || 'audio/mpeg' });
+            if (blob.size < 100) throw new Error('Empty audio blob');
+
+            // Decode PCM envelope in parallel before playback starts (~5ms)
+            const envelope = await extractRmsEnvelope(bytes.buffer);
+            if (stopped) return;
+
+            objectUrl = URL.createObjectURL(blob);
+            activeAudio = new Audio(objectUrl);
+            activeAudio.preload = 'auto';
+
+            const rawVisemes: VisemeEvent[] = Array.isArray(data.visemes) ? data.visemes : [];
+            const rawDurationMs: number = Math.max(1, Number(data.duration_ms || 1000));
+
+            const tickVisemes = () => {
+                if (stopped || !activeAudio) return;
+                if (activeAudio.paused || activeAudio.ended) return;
+
+                const actualDurationMs =
+                    activeAudio.duration && isFinite(activeAudio.duration)
+                        ? activeAudio.duration * 1000
+                        : rawDurationMs;
+                const scale = actualDurationMs / rawDurationMs;
+                const currentMs = activeAudio.currentTime * 1000;
+
+                let amplitude = 0.55;
+                if (envelope && envelope.length > 0) {
+                    const binIdx = Math.min(envelope.length - 1, Math.max(0, Math.floor(currentMs / 10)));
+                    amplitude = envelope[binIdx];
+                }
+
+                // Locate active viseme locked to activeAudio.currentTime
+                let activeVis: VisemeEvent | undefined;
+                for (let i = 0; i < rawVisemes.length; i++) {
+                    const start = rawVisemes[i].time_ms * scale;
+                    const end = start + rawVisemes[i].duration_ms * scale;
+                    if (currentMs >= start && currentMs <= end) {
+                        activeVis = rawVisemes[i];
+                        break;
+                    }
+                }
+                const code = activeVis?.viseme || 'sil';
+                const target = VISEME_TARGETS[code] || VISEME_TARGETS.sil;
+                const envScale = envelope
+                    ? Math.min(1.15, Math.max(0.2, amplitude * 1.35))
+                    : 0.72;
+                const jawOpen = code === 'sil'
+                    ? (amplitude > 0.25 ? Math.min(0.45, amplitude * 0.55) : 0)
+                    : Math.min(1, target.jawOpen * envScale);
+
+                onVisemeFrame?.({
+                    viseme: code,
+                    word: activeVis?.word || '',
+                    jawOpen,
+                    lipWidth: target.lipWidth,
+                    lipRound: target.lipRound,
+                    lipPress: target.lipPress,
+                    teethVisible: code === 'sil' ? 0 : target.teethVisible * envScale,
+                    audioAmplitude: amplitude,
+                    speechSessionId: data!.speech_session_id || speechSessionId,
+                });
+
+                rafId = requestAnimationFrame(tickVisemes);
+            };
+
+            activeAudio.onended = finish;
+            activeAudio.onerror = () => {
+                cleanup();
+                if (!stopped) speakWithBrowserSpeech(text, speechSessionId, onEnd, onAutoplayBlocked, onVisemeFrame);
+            };
+
+            await activeAudio.play();
+            onPlaybackStarted?.();
+            if (!stopped && onVisemeFrame) {
+                rafId = requestAnimationFrame(tickVisemes);
+            }
+        } catch (err: any) {
+            cleanup();
+            if (err?.name === 'NotAllowedError') {
+                onAutoplayBlocked?.();
+                if (!stopped && onEnd) onEnd();
+                return;
+            }
+            if (!stopped) speakWithBrowserSpeech(text, speechSessionId, onEnd, onAutoplayBlocked, onVisemeFrame);
+        }
+    })();
+
+    return {
+        speechSessionId,
+        stop: () => {
+            stopped = true;
+            cleanup();
+            if (typeof window !== 'undefined' && window.speechSynthesis) {
+                window.speechSynthesis.cancel();
+            }
+        },
+    };
 }
 
 function speakWithBrowserSpeech(
@@ -302,181 +522,6 @@ function speakWithBrowserSpeech(
     }
 }
 
-/**
- * Play AI voice via backend /api/interviews/tts-visemes (MP3 + phoneme/viseme timeline)
- * synchronized at 60fps with Web Audio amplitude analysis, falling back to Web Speech API.
- */
-export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptions): TTSPlaybackController {
-    const opts: TTSOptions = typeof onEndOrOpts === 'function' ? { onEnd: onEndOrOpts } : (onEndOrOpts || {});
-    const { onEnd, onAutoplayBlocked, onVisemeFrame, onLatencyMeasured } = opts;
-
-    const speechSessionId =
-        typeof crypto !== 'undefined' && crypto.randomUUID
-            ? crypto.randomUUID()
-            : `tts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-    let stopped = false;
-    let activeAudio: HTMLAudioElement | null = null;
-    let objectUrl: string | null = null;
-    let rafId: number | null = null;
-    let audioCtx: AudioContext | null = null;
-
-    const cleanup = () => {
-        if (rafId !== null) {
-            cancelAnimationFrame(rafId);
-            rafId = null;
-        }
-        if (activeAudio) {
-            activeAudio.onended = null;
-            activeAudio.onerror = null;
-            activeAudio.pause();
-            activeAudio = null;
-        }
-        if (objectUrl) {
-            URL.revokeObjectURL(objectUrl);
-            objectUrl = null;
-        }
-        if (audioCtx) {
-            audioCtx.close().catch(() => {});
-            audioCtx = null;
-        }
-        onVisemeFrame?.({ ...NEUTRAL_FRAME, speechSessionId });
-    };
-
-    const finish = () => {
-        cleanup();
-        if (!stopped && onEnd) onEnd();
-    };
-
-    (async () => {
-        try {
-            const t0 = performance.now();
-            const response = await fetch(`${API_BASE}/api/interviews/tts-visemes`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'bypass-tunnel-reminder': 'true' },
-                body: JSON.stringify({ text: text.slice(0, 1000) }),
-            });
-            if (stopped) return;
-            if (!response.ok) throw new Error('TTS visemes failed');
-            const data = await response.json();
-            if (stopped) return;
-
-            const ttsLatencyMs = Math.round(performance.now() - t0);
-            onLatencyMeasured?.({ ttsLatencyMs, speechSessionId: data.speech_session_id || speechSessionId });
-
-            if (!data?.audio_base64) throw new Error('Empty audio payload');
-            const blob = base64ToBlob(data.audio_base64, data.mime_type || 'audio/mpeg');
-            if (blob.size < 100) throw new Error('Empty audio blob');
-
-            objectUrl = URL.createObjectURL(blob);
-            activeAudio = new Audio(objectUrl);
-
-            const rawVisemes: VisemeEvent[] = Array.isArray(data.visemes) ? data.visemes : [];
-            const rawDurationMs: number = Math.max(1, Number(data.duration_ms || 1000));
-
-            // Optional Web Audio analyser for real-time amplitude modulation
-            let analyser: AnalyserNode | null = null;
-            let timeData: Uint8Array<ArrayBuffer> | null = null;
-            try {
-                const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-                if (AudioCtx && activeAudio) {
-                    audioCtx = new AudioCtx();
-                    const src = audioCtx.createMediaElementSource(activeAudio);
-                    analyser = audioCtx.createAnalyser();
-                    analyser.fftSize = 256;
-                    src.connect(analyser);
-                    analyser.connect(audioCtx.destination);
-                    timeData = new Uint8Array(analyser.frequencyBinCount);
-                }
-            } catch {
-                analyser = null;
-            }
-
-            const tickVisemes = () => {
-                if (stopped || !activeAudio) return;
-                if (activeAudio.paused || activeAudio.ended) return;
-
-                const actualDurationMs =
-                    activeAudio.duration && isFinite(activeAudio.duration)
-                        ? activeAudio.duration * 1000
-                        : rawDurationMs;
-                const scale = actualDurationMs / rawDurationMs;
-                const currentMs = activeAudio.currentTime * 1000;
-
-                let amplitude = 0.55;
-                if (analyser && timeData) {
-                    analyser.getByteTimeDomainData(timeData);
-                    let sumSq = 0;
-                    for (let i = 0; i < timeData.length; i++) {
-                        const n = (timeData[i] - 128) / 128;
-                        sumSq += n * n;
-                    }
-                    amplitude = Math.min(1, Math.sqrt(sumSq / timeData.length) * 5.2);
-                }
-
-                // Locate active viseme scaled to actual MP3 duration
-                let activeVis: VisemeEvent | undefined;
-                for (let i = 0; i < rawVisemes.length; i++) {
-                    const start = rawVisemes[i].time_ms * scale;
-                    const end = start + rawVisemes[i].duration_ms * scale;
-                    if (currentMs >= start && currentMs <= end) {
-                        activeVis = rawVisemes[i];
-                        break;
-                    }
-                }
-                const code = activeVis?.viseme || 'sil';
-                const target = VISEME_TARGETS[code] || VISEME_TARGETS.sil;
-                const ampScale = code === 'sil' ? 0 : Math.max(0.35, amplitude);
-
-                onVisemeFrame?.({
-                    viseme: code,
-                    word: activeVis?.word || '',
-                    jawOpen: Math.min(1, target.jawOpen * ampScale),
-                    lipWidth: target.lipWidth,
-                    lipRound: target.lipRound,
-                    lipPress: target.lipPress,
-                    teethVisible: target.teethVisible * ampScale,
-                    audioAmplitude: amplitude,
-                    speechSessionId: data.speech_session_id || speechSessionId,
-                });
-
-                rafId = requestAnimationFrame(tickVisemes);
-            };
-
-            activeAudio.onended = finish;
-            activeAudio.onerror = () => {
-                cleanup();
-                if (!stopped) speakWithBrowserSpeech(text, speechSessionId, onEnd, onAutoplayBlocked, onVisemeFrame);
-            };
-
-            await activeAudio.play();
-            if (audioCtx && audioCtx.state === 'suspended') {
-                audioCtx.resume().catch(() => {});
-            }
-            if (!stopped && onVisemeFrame) {
-                rafId = requestAnimationFrame(tickVisemes);
-            }
-        } catch (err: any) {
-            cleanup();
-            if (err?.name === 'NotAllowedError' && onAutoplayBlocked) {
-                onAutoplayBlocked();
-            }
-            if (!stopped) speakWithBrowserSpeech(text, speechSessionId, onEnd, onAutoplayBlocked, onVisemeFrame);
-        }
-    })();
-
-    return {
-        speechSessionId,
-        stop: () => {
-            stopped = true;
-            cleanup();
-            if (typeof window !== 'undefined' && window.speechSynthesis) {
-                window.speechSynthesis.cancel();
-            }
-        },
-    };
-}
-
     // Play TTS via backend (female voice MP3)
     export async function playTTS(text: string): Promise<void> {
         return new Promise((resolve) => {
@@ -552,20 +597,27 @@ export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptio
         return response.data;
     }
 
-    export async function getQuestionsByToken(token: string): Promise<Question[]> {
-        const response = await api.get<Question[]>(`/api/interviews/token/${token}/questions`);
+    export async function getQuestionsByToken(token: string, includeTts: boolean = true): Promise<Question[]> {
+        const response = await api.get<Question[]>(`/api/interviews/token/${token}/questions`, {
+            params: { include_tts: includeTts },
+        });
         return response.data;
     }
 
     export async function submitAnswerByToken(
         token: string,
         questionOrder: number,
-        answer: string
+        answer: string,
+        includeTts: boolean = true
     ): Promise<EvaluationResponse> {
-        const response = await api.post<EvaluationResponse>(`/api/interviews/token/${token}/answer`, {
-            question_order: questionOrder,
-            answer,
-        });
+        const response = await api.post<EvaluationResponse>(
+            `/api/interviews/token/${token}/answer`,
+            {
+                question_order: questionOrder,
+                answer,
+            },
+            { params: { include_tts: includeTts } }
+        );
         return response.data;
     }
 

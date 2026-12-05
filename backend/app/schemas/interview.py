@@ -3,11 +3,29 @@ from typing import Optional, List, Any
 from datetime import datetime
 
 
+class VisemeEvent(BaseModel):
+    time_ms: int
+    duration_ms: int
+    viseme: str
+    word: str = ""
+
+
+class TTSVisemeResponse(BaseModel):
+    speech_session_id: str
+    text: str
+    audio_base64: str
+    mime_type: str = "audio/mpeg"
+    duration_ms: int
+    tts_latency_ms: int
+    visemes: List[VisemeEvent] = []
+
+
 class QuestionResponse(BaseModel):
     question_order: int
     question_type: str
     stage: str
     question: str
+    tts: Optional[TTSVisemeResponse] = None
 
 
 class AnswerSubmit(BaseModel):
@@ -42,23 +60,6 @@ class ClarifyResponse(BaseModel):
 
 class TTSRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1000)
-
-
-class VisemeEvent(BaseModel):
-    time_ms: int
-    duration_ms: int
-    viseme: str
-    word: str = ""
-
-
-class TTSVisemeResponse(BaseModel):
-    speech_session_id: str
-    text: str
-    audio_base64: str
-    mime_type: str = "audio/mpeg"
-    duration_ms: int
-    tts_latency_ms: int
-    visemes: List[VisemeEvent] = []
 
 
 # ── Suggestions / Coaching Report ─────────────────────────────────────────────

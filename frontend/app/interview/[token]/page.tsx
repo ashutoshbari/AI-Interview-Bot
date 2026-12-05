@@ -13,11 +13,12 @@ import {
   finishInterviewByToken,
   speakWithTTS,
   AvatarVisemeFrame,
+  TTSVisemePayload,
   CandidateTokenInfo,
   Question,
 } from '@/lib/api';
 import { startVoiceSession, VoiceSessionController } from '@/lib/voice';
-import FemaleInterviewerAvatar from '@/components/FemaleInterviewerAvatar';
+import FemaleInterviewerAvatar, { AvatarAIState } from '@/components/FemaleInterviewerAvatar';
 import LoadingState from '@/components/LoadingState';
 
 const STAGE_META: Record<string, { label: string; icon: string; color: string }> = {
@@ -40,8 +41,6 @@ const STAGE_ORDER = [
   'behavioral',
   'candidate_questions',
 ];
-
-type AIState = 'speaking' | 'listening' | 'thinking' | 'processing' | 'idle';
 
 const RESPONSE_SECONDS = 60;
 const SILENCE_TIMEOUT_MS = 2400;
@@ -76,7 +75,7 @@ export default function TokenInterviewPage() {
   const [question, setQuestion] = useState<Question | null>(null);
   const [questionNum, setQuestionNum] = useState(1);
   const [answer, setAnswer] = useState('');
-  const [aiState, setAiState] = useState<AIState>('idle');
+  const [aiState, setAiState] = useState<AvatarAIState>('preparing');
   const [loading, setLoading] = useState(false);
   const [generatingReport, setGeneratingReport] = useState(false);
   const [completedStages, setCompletedStages] = useState<string[]>([]);
@@ -210,7 +209,7 @@ export default function TokenInterviewPage() {
 
   // ── TTS Voice Output ────────────────────────────────────────────────────────
   const speak = useCallback(
-    (text: string, onEnd?: () => void) => {
+    (text: string, onEnd?: () => void, preloaded?: TTSVisemePayload | null) => {
       speechPlaybackRef.current?.stop();
       setVisemeFrame(null);
       if (isMuted) {
@@ -219,8 +218,10 @@ export default function TokenInterviewPage() {
         return;
       }
 
-      setAiState('speaking');
+      setAiState(preloaded?.audio_base64 ? 'speaking' : 'preparing');
       speechPlaybackRef.current = speakWithTTS(text, {
+        preloaded,
+        onPlaybackStarted: () => setAiState('speaking'),
         onVisemeFrame: (frame) => setVisemeFrame(frame),
         onEnd: () => {
           setVisemeFrame(null);
@@ -330,8 +331,9 @@ export default function TokenInterviewPage() {
   const startInterviewSession = async () => {
     setLoading(true);
     setErrorMessage('');
+    setAiState('preparing');
     try {
-      const qs = await getQuestionsByToken(token);
+      const qs = await getQuestionsByToken(token, true);
       if (qs && qs.length > 0) {
         const q = qs[0];
         setQuestion(q);
@@ -339,14 +341,22 @@ export default function TokenInterviewPage() {
         setCurrentStage(q.stage || 'greeting');
 
         if (isVoiceMode) {
-          speak(q.question, () => {
-            if (!isMuted) startListening();
-          });
+          speak(
+            q.question,
+            () => {
+              if (!isMuted) startListening();
+            },
+            q.tts
+          );
+        } else {
+          setAiState('idle');
         }
       } else {
+        setAiState('error');
         setErrorMessage('The interview service returned no questions. Please retry.');
       }
     } catch (e: any) {
+      setAiState('error');
       setErrorMessage(e?.response?.data?.detail || 'Could not load interview questions. Please retry.');
     } finally {
       setLoading(false);
@@ -364,19 +374,21 @@ export default function TokenInterviewPage() {
       isProcessingRef.current = true;
       stopListening();
       setTimerActive(false);
-      setAiState('thinking');
+      setAiState('evaluating');
 
       try {
         const result = await submitAnswerByToken(
           token,
           currentQuestionRef.current.question_order,
-          submittedAnswer
+          submittedAnswer,
+          true
         );
 
-        setAiState('processing');
+        setAiState('thinking');
 
         if (result.interview_complete || !result.next_question) {
           setCompletedStages(STAGE_ORDER);
+          setAiState('completed');
           speak(
             'Thank you for completing your interview with ASHVANCE TECH. Generating your executive scorecard and assessment report now.',
             () => {
@@ -398,14 +410,18 @@ export default function TokenInterviewPage() {
           setAnswer('');
           setLiveTranscript('');
 
-          speak(nextQ.question, () => {
-            if (isVoiceModeRef.current && !isMuted) {
-              startListening();
-            }
-          });
+          speak(
+            nextQ.question,
+            () => {
+              if (isVoiceModeRef.current && !isMuted) {
+                startListening();
+              }
+            },
+            nextQ.tts
+          );
         }
       } catch {
-        setAiState('idle');
+        setAiState('recovering');
       } finally {
         isProcessingRef.current = false;
       }
