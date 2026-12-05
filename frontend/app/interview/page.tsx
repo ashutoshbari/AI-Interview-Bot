@@ -74,6 +74,9 @@ function InterviewContent() {
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [voiceModeNotice, setVoiceModeNotice] = useState('');
   const [isTranscribing, setIsTranscribing] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [isUserSpeaking, setIsUserSpeaking] = useState(false);
+  const [pauseCountdown, setPauseCountdown] = useState<number | null>(null);
 
   // ── UI Modal & Flow State ────────────────────────────────────────────────────
   const [showClarifyModal, setShowClarifyModal] = useState(false);
@@ -159,6 +162,9 @@ function InterviewContent() {
     voiceSessionRef.current = null;
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     setIsListening(false);
+    setAudioLevel(0);
+    setIsUserSpeaking(false);
+    setPauseCountdown(null);
   }, []);
 
   const startListening = useCallback(async () => {
@@ -170,11 +176,9 @@ function InterviewContent() {
     setAnswer('');
     answerRef.current = '';
     setVoiceModeNotice('');
+    setPauseCountdown(null);
+    setTimerActive(false);
     lastSpeechTimeRef.current = Date.now();
-
-    // Start 60s response timer
-    setTimeLeft(RESPONSE_SECONDS);
-    setTimerActive(true);
 
     const session = await startVoiceSession({
       onTranscript: (text) => {
@@ -183,11 +187,16 @@ function InterviewContent() {
         answerRef.current = text;
         lastSpeechTimeRef.current = Date.now();
       },
-      onAutoSilence: (text) => {
+      onAudioLevel: (level, speaking) => {
+        setAudioLevel(level);
+        setIsUserSpeaking(speaking);
+      },
+      onPauseCountdown: (secs) => {
+        setPauseCountdown(secs);
+      },
+      onAutoSilence: () => {
         if (!isProcessingRef.current) {
-          answerRef.current = text;
-          stopListening();
-          handleAutoSubmit();
+          handleManualVoiceSubmit();
         }
       },
       onPermissionDenied: () => {
@@ -211,7 +220,7 @@ function InterviewContent() {
     setMicPermission('granted');
     setIsListening(true);
     setAiState('listening');
-  }, [stopListening]);
+  }, []);
 
   // Barge-in: Candidate interruption stops AI speaking
   useEffect(() => {
@@ -352,9 +361,19 @@ function InterviewContent() {
           setLiveTranscript('');
           setSilencePromptShown(false);
 
-          // AI speaks next question -> automatically listens
-          speak(nextQ.question, () => {
-            if (isVoiceMode && !isMuted) {
+          // Natural interviewer acknowledgment before the next question
+          const acks = [
+            "Okay, got it. Thank you for sharing that.",
+            "Alright, that makes sense. Let's move to the next question.",
+            "Okay, thank you. That's helpful to know.",
+            "Sounds good. Here is my next question.",
+            "Got it, I appreciate the detail.",
+          ];
+          const ack = acks[nextQ.question_order % acks.length];
+
+          // AI speaks acknowledgment + next question -> automatically listens
+          speak(`${ack} ${nextQ.question}`, () => {
+            if (isVoiceModeRef.current && !isMuted) {
               startListening();
             }
           });
@@ -663,9 +682,10 @@ function InterviewContent() {
                 {/* Visualizer bars inside Orb */}
                 <div className="flex items-center gap-1.5 h-12">
                   {[...Array(7)].map((_, i) => {
+                    const waveOffset = Math.abs(Math.sin((orbWave + i * 45) * (Math.PI / 180)));
                     const height =
                       aiState === 'listening'
-                        ? `${22 + Math.abs(Math.sin((orbWave + i * 45) * (Math.PI / 180))) * 28}px`
+                        ? `${12 + (isUserSpeaking ? audioLevel * 36 * (0.6 + 0.4 * waveOffset) : waveOffset * 14)}px`
                         : aiState === 'speaking'
                         ? `${18 + Math.abs(Math.sin((orbWave + i * 35) * (Math.PI / 180))) * 30}px`
                         : aiState === 'thinking' || aiState === 'processing'
@@ -675,8 +695,10 @@ function InterviewContent() {
                     return (
                       <div
                         key={i}
-                        className="rounded-full w-1.5 transition-all duration-75 bg-[var(--accent-cyan)]"
-                        style={{ height, opacity: aiState === 'idle' ? 0.35 : 0.9 }}
+                        className={`rounded-full w-1.5 transition-all duration-75 ${
+                          aiState === 'listening' && isUserSpeaking ? 'bg-emerald-400' : 'bg-[var(--accent-cyan)]'
+                        }`}
+                        style={{ height, opacity: aiState === 'idle' ? 0.35 : 0.95 }}
                       />
                     );
                   })}
@@ -726,30 +748,59 @@ function InterviewContent() {
           {/* Response Container */}
           <div className="glass-card p-6 flex flex-col gap-4 flex-1 border border-[var(--border)]">
             
-            {/* Top: Listening Status & 60s Countdown Timer */}
-            <div className="flex items-center justify-between pb-2 border-b border-[var(--border)]">
+            {/* Top: Listening Status & 15s Post-Speech Pause Indicator */}
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping" />
+                <span className={`w-2.5 h-2.5 rounded-full ${isUserSpeaking ? 'bg-emerald-400 animate-ping' : isListening ? 'bg-cyan-400 animate-pulse' : 'bg-slate-400'}`} />
                 <span className="text-xs font-bold text-[var(--text-primary)]">
-                  {aiState === 'listening' ? '🎙️ Live Voice Recording...' : '🎙️ Candidate Response'}
+                  {isUserSpeaking
+                    ? '🎙️ Catching Your Voice...'
+                    : aiState === 'listening'
+                    ? '🎙️ Listening — Speak Freely'
+                    : '🎙️ Candidate Response'}
                 </span>
               </div>
 
-              {timerActive && (
+              {isListening && (
                 <div className="flex items-center gap-2">
-                  <div className="w-16 h-1.5 bg-[var(--surface-secondary)] rounded-full overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all duration-1000 bg-cyan-400"
-                      style={{ width: `${timerPct}%` }}
-                    />
-                  </div>
-                  <span className={`font-mono text-xs font-bold ${timerColor}`}>
-                    {String(Math.floor(timeLeft / 60)).padStart(2, '0')}:
-                    {String(timeLeft % 60).padStart(2, '0')}
-                  </span>
+                  {pauseCountdown !== null ? (
+                    <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 font-mono text-[11px] font-bold text-amber-500">
+                      Next in {pauseCountdown}s
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-medium text-emerald-500">
+                      No time limit while speaking
+                    </span>
+                  )}
                 </div>
               )}
             </div>
+
+            {/* Live Voice Catch Waveform */}
+            {isVoiceMode && isListening && (
+              <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-[var(--surface-hover)] border border-[var(--border)]">
+                <div className="flex items-center gap-1 h-6 flex-1">
+                  {[...Array(18)].map((_, idx) => {
+                    const wave = Math.abs(Math.sin((orbWave * 1.6 + idx * 28) * (Math.PI / 180)));
+                    const barHeight = isUserSpeaking
+                      ? Math.max(6, Math.round(6 + audioLevel * 18 * (0.45 + 0.55 * wave)))
+                      : Math.max(4, Math.round(4 + wave * 4));
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex-1 rounded-full transition-all duration-75 ${
+                          isUserSpeaking ? 'bg-emerald-400' : 'bg-cyan-400/40'
+                        }`}
+                        style={{ height: `${barHeight}px` }}
+                      />
+                    );
+                  })}
+                </div>
+                <span className={`text-[10px] font-mono font-bold uppercase shrink-0 ${isUserSpeaking ? 'text-emerald-400' : 'text-[var(--text-muted)]'}`}>
+                  {isUserSpeaking ? 'Voice Caught' : 'Waiting…'}
+                </span>
+              </div>
+            )}
 
             {/* Live Transcript / Input Panel */}
             {isVoiceMode ? (
@@ -766,7 +817,7 @@ function InterviewContent() {
 
                 {isListening && (
                   <div className="pt-3 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                    <span>{voiceModeNotice ? '🎙️ Recording audio' : '⚡ Auto-submits on 2.6s natural silence'}</span>
+                    <span>{voiceModeNotice ? '🎙️ Recording audio (15s pause submits)' : '⚡ Moves to next question 15s after you stop'}</span>
                     <button
                       onClick={handleManualVoiceSubmit}
                       disabled={isTranscribing}

@@ -113,59 +113,56 @@ def _is_duplicate(new_question: str, history: list, threshold: float = 0.45) -> 
 _FALLBACK_QUESTIONS = {
     "greeting": {
         "question": (
-            f"{_get_time_greeting()}! Welcome to your AI interview at ASHVANCE TECH. "
-            "I've reviewed your profile and I'm excited to speak with you today. "
-            "Could you start by introducing yourself, your core technical focus, "
-            "and what excites you most about this role?"
+            f"{_get_time_greeting()}! Welcome to your ASHVANCE TECH interview. "
+            "Could you briefly tell me about yourself and what kind of work you enjoy?"
         ),
         "type": "introduction",
         "stage": "greeting",
     },
     "background": {
         "question": (
-            "Can you walk me through your engineering journey — your recent roles, "
-            "key architectural responsibilities, and a significant milestone you delivered?"
+            "Can you tell me about your recent work or study experience, "
+            "and what your main day-to-day responsibilities were?"
         ),
         "type": "experience",
         "stage": "background",
     },
     "project_deep_dive": {
         "question": (
-            "I'd like to dive deep into a primary project mentioned on your resume. "
-            "Walk me through the core problem, your architectural choices, and how you addressed "
-            "technical bottlenecks during implementation."
+            "Pick one project from your resume that you are proud of. "
+            "What did it do, and what was the hardest part you solved?"
         ),
         "type": "project",
         "stage": "project_deep_dive",
     },
     "technical": {
         "question": (
-            "When designing a distributed service that handles high concurrency, "
-            "how do you evaluate data consistency, caching strategies, and resilient error recovery?"
+            "When you build a backend API or app that many people use at once, "
+            "how do you keep it fast and prevent errors?"
         ),
         "type": "technical",
         "stage": "technical",
     },
     "problem_solving": {
         "question": (
-            "Suppose a critical production microservice experiences latency spikes under unexpected load. "
-            "How do you systematically isolate the root cause and mitigate the bottleneck?"
+            "Imagine a live feature suddenly becomes very slow for users. "
+            "What steps would you take first to find and fix the problem?"
         ),
         "type": "problem_solving",
         "stage": "problem_solving",
     },
     "behavioral": {
         "question": (
-            "Tell me about a time you had a technical disagreement with a teammate or stakeholder. "
-            "How did you navigate the conversation, evaluate trade-offs, and reach a constructive outcome?"
+            "Tell me about a time you disagreed with a teammate on how to build something. "
+            "How did you work it out together?"
         ),
         "type": "behavioral",
         "stage": "behavioral",
     },
     "candidate_questions": {
         "question": (
-            "We are nearing the conclusion of our evaluation session. Do you have any questions "
-            "regarding the technical direction, culture, or engineering standards at ASHVANCE TECH?"
+            "We're almost done! Do you have any questions for me about the role "
+            "or what it's like working at ASHVANCE TECH?"
         ),
         "type": "closing",
         "stage": "candidate_questions",
@@ -173,7 +170,7 @@ _FALLBACK_QUESTIONS = {
 }
 
 
-DYNAMIC_QUESTION_PROMPT = """You are an expert Senior Technical Interviewer conducting a real-time interview at ASHVANCE TECH for the Smart Interview AI platform.
+DYNAMIC_QUESTION_PROMPT = """You are a friendly, experienced Technical Interviewer having a natural voice conversation at ASHVANCE TECH.
 
 CANDIDATE: {name}
 POSITION: {position}
@@ -191,12 +188,12 @@ STAGE INSTRUCTIONS:
 {stage_instructions}
 
 CRITICAL RULES:
-1. Generate EXACTLY ONE contextual question for the current stage.
-2. DO NOT ask any question semantically similar to any question in "ALL QUESTIONS ALREADY ASKED".
-3. Specifically reference details from the candidate's resume or their previous answers.
-4. Adapt difficulty: probe deeper if previous response was vague; explore edge cases if it was strong.
-5. Do NOT output metadata, score rubrics, or markdown fences outside the JSON.
-6. Keep the phrasing spoken, natural, professional, and clear.
+1. Generate EXACTLY ONE clear, simple question for the current stage.
+2. Use simple, everyday spoken English that is easy to understand when heard out loud (no heavy jargon or long multi-part clauses).
+3. Keep it short: 1 to 2 short sentences (ideally under 25 words), asking about one clear thing at a time.
+4. DO NOT repeat or rephrase any question in "ALL QUESTIONS ALREADY ASKED".
+5. Reference a specific skill or project from the candidate's resume or last answer naturally.
+6. Do NOT output metadata, score rubrics, or markdown fences outside the JSON.
 7. If total answered questions >= {max_questions}, set is_interview_complete to true.
 
 Return ONLY a valid JSON object:
@@ -210,32 +207,28 @@ Return ONLY a valid JSON object:
 
 STAGE_INSTRUCTIONS = {
     "greeting": (
-        "This is the initial greeting. Greet {name} warmly ({greeting}) on behalf of ASHVANCE TECH "
-        "and invite them to share an overview of their background and passion for {position}."
+        "Greet {name} warmly ({greeting}) and ask them to briefly introduce themselves "
+        "and what interests them about {position}."
     ),
     "background": (
-        "Ask about candidate's career progression, key engineering environments, or responsibilities owned. "
-        "Reference specific timeline points or technologies from their profile."
+        "Ask a simple question about their recent work or learning journey and what they enjoyed most."
     ),
     "project_deep_dive": (
-        "Select a prominent project from their resume. Ask about system architecture, design trade-offs, "
-        "performance optimizations, and challenges they personally resolved."
+        "Pick one project from their resume and ask them in simple words what it does "
+        "and one challenge they solved while building it."
     ),
     "technical": (
-        "Ask targeted technical depth questions specifically on technologies, languages, frameworks, or "
-        "system components mentioned in their resume. Adapt complexity to their seniority."
+        "Ask one clear, practical technical question about a tool or language from their resume."
     ),
     "problem_solving": (
-        "Present an architectural or engineering scenario involving scale, latency, data integrity, "
-        "or fault tolerance related to their domain."
+        "Give a short, realistic everyday scenario (like a slow page, a bug, or bad data) "
+        "and ask how they would debug or fix it."
     ),
     "behavioral": (
-        "Inquire about teamwork, cross-functional collaboration, ownership, or handling delivery pressure. "
-        "Encourage specific situational examples."
+        "Ask a friendly question about teamwork, handling feedback, or meeting a tight deadline."
     ),
     "candidate_questions": (
-        "Invite the candidate to ask any technical or organizational questions regarding ASHVANCE TECH, "
-        "engineering practices, or the role."
+        "Ask if they have any questions about the role or the team at ASHVANCE TECH."
     ),
 }
 

@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || '';
 
 export interface TranscriptionResponse {
     text: string;
@@ -280,122 +280,122 @@ export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptio
     };
 }
 
-// Play TTS via backend (female voice MP3)
-export async function playTTS(text: string): Promise<void> {
-    return new Promise((resolve) => {
-        speakWithTTS(text, resolve);
-    });
-}
+    // Play TTS via backend (female voice MP3)
+    export async function playTTS(text: string): Promise<void> {
+        return new Promise((resolve) => {
+            speakWithTTS(text, resolve);
+        });
+    }
 
-// Send OTP
-export async function sendOTP(candidateId: number, email?: string, name?: string, mobile?: string): Promise<{ success: boolean; otp_sent: boolean; message: string; channels: string[] }> {
-    const payload: Record<string, string | undefined> = { email, name };
-    if (mobile) payload.mobile = mobile;
-    const response = await api.post(`/api/candidates/${candidateId}/send-otp`, payload, { params: { email, name } });
-    return response.data;
-}
+    // Send OTP
+    export async function sendOTP(candidateId: number, email?: string, name?: string, mobile?: string): Promise<{ success: boolean; otp_sent: boolean; message: string; channels: string[] }> {
+        const payload: Record<string, string | undefined> = { email, name };
+        if (mobile) payload.mobile = mobile;
+        const response = await api.post(`/api/candidates/${candidateId}/send-otp`, payload, { params: { email, name } });
+        return response.data;
+    }
 
-// Verify OTP
-export async function verifyOTP(candidateId: number, otpCode: string): Promise<{ verified: boolean; message: string }> {
-    const response = await api.post(`/api/candidates/${candidateId}/verify-otp`, { otp_code: otpCode });
-    return response.data;
-}
+    // Verify OTP
+    export async function verifyOTP(candidateId: number, otpCode: string): Promise<{ verified: boolean; message: string }> {
+        const response = await api.post(`/api/candidates/${candidateId}/verify-otp`, { otp_code: otpCode });
+        return response.data;
+    }
 
-// Record Anti-Cheat Warning
-export async function recordWarning(candidateId: number, type: 'tab_switch' | 'copy_paste'): Promise<{ tab_switch_count: number; copy_paste_count: number }> {
-    const response = await api.post(`/api/candidates/${candidateId}/record-warning`, { type });
-    return response.data;
-}
+    // Record Anti-Cheat Warning
+    export async function recordWarning(candidateId: number, type: 'tab_switch' | 'copy_paste'): Promise<{ tab_switch_count: number; copy_paste_count: number }> {
+        const response = await api.post(`/api/candidates/${candidateId}/record-warning`, { type });
+        return response.data;
+    }
 
-// Ask AI / Clarify Question
-export async function clarifyQuestion(candidateId: number, currentQuestion: string, userQuery: string): Promise<{ ai_response: string }> {
-    const response = await api.post<{ ai_response: string }>(`/api/interviews/${candidateId}/clarify`, {
-        current_question: currentQuestion,
-        user_query: userQuery,
-    });
-    return response.data;
-}
+    // Ask AI / Clarify Question
+    export async function clarifyQuestion(candidateId: number, currentQuestion: string, userQuery: string): Promise<{ ai_response: string }> {
+        const response = await api.post<{ ai_response: string }>(`/api/interviews/${candidateId}/clarify`, {
+            current_question: currentQuestion,
+            user_query: userQuery,
+        });
+        return response.data;
+    }
 
-// Explicitly submit and finish interview
-export async function finishInterview(candidateId: number): Promise<{ status: string; message: string }> {
-    const response = await api.post(`/api/interviews/${candidateId}/finish`);
-    return response.data;
-}
+    // Explicitly submit and finish interview
+    export async function finishInterview(candidateId: number): Promise<{ status: string; message: string }> {
+        const response = await api.post(`/api/interviews/${candidateId}/finish`);
+        return response.data;
+    }
 
-// ── Secure Token API Methods for Public Interview Links ──────────────────────
+    // ── Secure Token API Methods for Public Interview Links ──────────────────────
 
-export interface CandidateTokenInfo {
-    valid: boolean;
-    candidate_id: number;
-    secure_token: string;
-    name: string;
-    email: string;
-    mobile: string;
-    position: string;
-    status: string;
-    is_verified: boolean;
-    current_stage: string;
-    is_completed: boolean;
-    created_at: string;
-}
+    export interface CandidateTokenInfo {
+        valid: boolean;
+        candidate_id: number;
+        secure_token: string;
+        name: string;
+        email: string;
+        mobile: string;
+        position: string;
+        status: string;
+        is_verified: boolean;
+        current_stage: string;
+        is_completed: boolean;
+        created_at: string;
+    }
 
-export async function getCandidateByToken(token: string): Promise<CandidateTokenInfo> {
-    const response = await api.get<CandidateTokenInfo>(`/api/candidates/token/${token}`);
-    return response.data;
-}
+    export async function getCandidateByToken(token: string): Promise<CandidateTokenInfo> {
+        const response = await api.get<CandidateTokenInfo>(`/api/candidates/token/${token}`);
+        return response.data;
+    }
 
-export async function sendOTPByToken(token: string, email?: string, name?: string): Promise<{ success: boolean; otp_sent: boolean; message: string; channels: string[] }> {
-    const payload: Record<string, string | undefined> = { email, name };
-    const response = await api.post(`/api/candidates/token/${token}/send-otp`, payload, { params: { email, name } });
-    return response.data;
-}
+    export async function sendOTPByToken(token: string, email?: string, name?: string): Promise<{ success: boolean; otp_sent: boolean; message: string; channels: string[] }> {
+        const payload: Record<string, string | undefined> = { email, name };
+        const response = await api.post(`/api/candidates/token/${token}/send-otp`, payload, { params: { email, name } });
+        return response.data;
+    }
 
-export async function verifyOTPByToken(token: string, otpCode: string): Promise<{ verified: boolean; message: string; candidate_id?: number }> {
-    const response = await api.post(`/api/candidates/token/${token}/verify-otp`, { otp_code: otpCode });
-    return response.data;
-}
+    export async function verifyOTPByToken(token: string, otpCode: string): Promise<{ verified: boolean; message: string; candidate_id?: number }> {
+        const response = await api.post(`/api/candidates/token/${token}/verify-otp`, { otp_code: otpCode });
+        return response.data;
+    }
 
-export async function getQuestionsByToken(token: string): Promise<Question[]> {
-    const response = await api.get<Question[]>(`/api/interviews/token/${token}/questions`);
-    return response.data;
-}
+    export async function getQuestionsByToken(token: string): Promise<Question[]> {
+        const response = await api.get<Question[]>(`/api/interviews/token/${token}/questions`);
+        return response.data;
+    }
 
-export async function submitAnswerByToken(
-    token: string,
-    questionOrder: number,
-    answer: string
-): Promise<EvaluationResponse> {
-    const response = await api.post<EvaluationResponse>(`/api/interviews/token/${token}/answer`, {
-        question_order: questionOrder,
-        answer,
-    });
-    return response.data;
-}
+    export async function submitAnswerByToken(
+        token: string,
+        questionOrder: number,
+        answer: string
+    ): Promise<EvaluationResponse> {
+        const response = await api.post<EvaluationResponse>(`/api/interviews/token/${token}/answer`, {
+            question_order: questionOrder,
+            answer,
+        });
+        return response.data;
+    }
 
-export async function clarifyQuestionByToken(
-    token: string,
-    currentQuestion: string,
-    userQuery: string
-): Promise<{ ai_response: string }> {
-    const response = await api.post<{ ai_response: string }>(`/api/interviews/token/${token}/clarify`, {
-        current_question: currentQuestion,
-        user_query: userQuery,
-    });
-    return response.data;
-}
+    export async function clarifyQuestionByToken(
+        token: string,
+        currentQuestion: string,
+        userQuery: string
+    ): Promise<{ ai_response: string }> {
+        const response = await api.post<{ ai_response: string }>(`/api/interviews/token/${token}/clarify`, {
+            current_question: currentQuestion,
+            user_query: userQuery,
+        });
+        return response.data;
+    }
 
-export async function finishInterviewByToken(token: string): Promise<{ status: string; message: string }> {
-    const response = await api.post(`/api/interviews/token/${token}/finish`);
-    return response.data;
-}
+    export async function finishInterviewByToken(token: string): Promise<{ status: string; message: string }> {
+        const response = await api.post(`/api/interviews/token/${token}/finish`);
+        return response.data;
+    }
 
-export async function getReportByToken(token: string): Promise<Report> {
-    const response = await api.get<Report>(`/api/reports/token/${token}`);
-    return response.data;
-}
+    export async function getReportByToken(token: string): Promise<Report> {
+        const response = await api.get<Report>(`/api/reports/token/${token}`);
+        return response.data;
+    }
 
-export function getPdfUrlByToken(token: string): string {
-    return `${API_BASE}/api/reports/token/${token}/pdf`;
-}
+    export function getPdfUrlByToken(token: string): string {
+        return `${API_BASE}/api/reports/token/${token}/pdf`;
+    }
 
-export default api;
+    export default api;
