@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { VRMLoaderPlugin, type VRM } from '@pixiv/three-vrm';
 import { LipSyncEngine } from '@/lib/LipSyncEngine';
 import {
@@ -90,7 +92,7 @@ const STATE_BADGE: Record<AvatarAIState, { label: string; dot: string; statusTex
 function mapAIStateToGesture(aiState: AvatarAIState, stage?: string): AvatarGestureState {
     switch (aiState) {
         case 'speaking':
-            if (stage === 'introduction') return 'GREETING';
+            if (stage === 'greeting' || stage === 'introduction') return 'GREETING';
             if (stage === 'closing') return 'CLOSING';
             return 'SPEAKING';
         case 'listening':
@@ -131,7 +133,7 @@ function mapExternalSceneBones(root: THREE.Object3D, vrm?: VRM | null): {
         const mesh = obj as THREE.Mesh;
         if (mesh.isMesh && mesh.morphTargetDictionary && Object.keys(mesh.morphTargetDictionary).length > 0) {
             morphMeshes.push(mesh);
-            morphTargetCount += Object.keys(mesh.morphTargetDictionary).length;
+            morphTargetCount = Math.max(morphTargetCount, Object.keys(mesh.morphTargetDictionary).length);
         }
     });
 
@@ -147,6 +149,7 @@ function mapExternalSceneBones(root: THREE.Object3D, vrm?: VRM | null): {
         };
         return {
             bones: {
+                root,
                 spine: getVrmBone('spine'),
                 chest: getVrmBone('upperChest') || getVrmBone('chest'),
                 neck: getVrmBone('neck'),
@@ -182,26 +185,121 @@ function mapExternalSceneBones(root: THREE.Object3D, vrm?: VRM | null): {
 
     return {
         bones: {
-            spine: findBone('Spine', 'mixamorigSpine'),
-            chest: findBone('Chest', 'Spine2', 'UpperChest', 'mixamorigSpine2'),
-            neck: findBone('Neck', 'mixamorigNeck'),
-            head: findBone('Head', 'mixamorigHead'),
-            leftShoulder: findBone('LeftShoulder', 'mixamorigLeftShoulder'),
-            rightShoulder: findBone('RightShoulder', 'mixamorigRightShoulder'),
-            leftUpperArm: findBone('LeftUpperArm', 'LeftArm', 'mixamorigLeftArm'),
-            rightUpperArm: findBone('RightUpperArm', 'RightArm', 'mixamorigRightArm'),
-            leftForearm: findBone('LeftForeArm', 'LeftLowerArm', 'mixamorigLeftForeArm'),
-            rightForearm: findBone('RightForeArm', 'RightLowerArm', 'mixamorigRightForeArm'),
-            leftHand: findBone('LeftHand', 'mixamorigLeftHand'),
-            rightHand: findBone('RightHand', 'mixamorigRightHand'),
-            leftEye: findBone('LeftEye'),
-            rightEye: findBone('RightEye'),
+            root,
+            spine: findBone('Bip01 Spine', 'Spine', 'mixamorigSpine'),
+            chest: findBone('Bip01 Spine2', 'Bip01 Spine1', 'Chest', 'Spine2', 'UpperChest', 'mixamorigSpine2'),
+            neck: findBone('Bip01 Neck', 'Neck', 'mixamorigNeck'),
+            head: findBone('Bip01 Head', 'Head', 'mixamorigHead'),
+            leftShoulder: findBone('Bip01 L Clavicle', 'LeftShoulder', 'mixamorigLeftShoulder'),
+            rightShoulder: findBone('Bip01 R Clavicle', 'RightShoulder', 'mixamorigRightShoulder'),
+            leftUpperArm: findBone('Bip01 L UpperArm', 'LeftUpperArm', 'LeftArm', 'mixamorigLeftArm'),
+            rightUpperArm: findBone('Bip01 R UpperArm', 'RightUpperArm', 'RightArm', 'mixamorigRightArm'),
+            leftForearm: findBone('Bip01 L Forearm', 'LeftForeArm', 'LeftLowerArm', 'mixamorigLeftForeArm'),
+            rightForearm: findBone('Bip01 R Forearm', 'RightForeArm', 'RightLowerArm', 'mixamorigRightForeArm'),
+            leftHand: findBone('Bip01 L Hand', 'LeftHand', 'mixamorigLeftHand'),
+            rightHand: findBone('Bip01 R Hand', 'RightHand', 'mixamorigRightHand'),
+            leftEye: findBone('Bip01 LEye', 'LeftEye'),
+            rightEye: findBone('Bip01 REye', 'RightEye'),
         },
-        jawBone: findBone('Jaw', 'CC_Base_JawRoot'),
+        jawBone: findBone('Bip01 MJaw', 'Jaw', 'CC_Base_JawRoot'),
         morphMeshes,
         boneCount,
         morphTargetCount,
     };
+}
+
+/**
+ * Enhances PBR materials on loaded humanoid GLB/VRM meshes:
+ * - Balances skin/hair vs cloth roughness and environment reflections
+ * - Shifts neutral dark suit blazer regions subtly to corporate navy-blue while leaving white shirt & skin untouched
+ */
+function enhanceCorporateAvatarMaterials(
+    root: THREE.Object3D,
+    maxAniso: number,
+    enableShadows: boolean
+): THREE.Texture[] {
+    const createdTextures: THREE.Texture[] = [];
+
+    root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+
+        mesh.frustumCulled = false;
+        if (enableShadows) {
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+        }
+
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of mats) {
+            if (!mat || !(mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) continue;
+            const stdMat = mat as THREE.MeshStandardMaterial;
+            const nameLower = (stdMat.name || '').toLowerCase();
+
+            for (const tex of [stdMat.map, stdMat.normalMap, stdMat.roughnessMap]) {
+                if (tex) {
+                    tex.anisotropy = Math.min(4, maxAniso);
+                }
+            }
+
+            if (nameLower.includes('head') || nameLower.includes('skin') || nameLower.includes('face')) {
+                stdMat.roughness = 0.58;
+                stdMat.metalness = 0.02;
+                stdMat.envMapIntensity = 0.32;
+            } else if (nameLower.includes('opacity') || nameLower.includes('hair')) {
+                stdMat.roughness = 0.62;
+                stdMat.metalness = 0.05;
+                stdMat.alphaTest = 0.4;
+                stdMat.envMapIntensity = 0.28;
+            } else if (nameLower.includes('body') || nameLower.includes('suit')) {
+                stdMat.roughness = 0.8;
+                stdMat.metalness = 0.04;
+                stdMat.envMapIntensity = 0.25;
+
+                // Subtle corporate navy-blue blazer tint on dark cloth pixels without modifying shirt or hands
+                const srcMap = stdMat.map;
+                const img = srcMap?.image as (HTMLImageElement | ImageBitmap | HTMLCanvasElement | undefined);
+                if (img && 'width' in img && img.width > 0 && img.height > 0) {
+                    try {
+                        const c = document.createElement('canvas');
+                        c.width = img.width;
+                        c.height = img.height;
+                        const ctx = c.getContext('2d');
+                        if (ctx) {
+                            ctx.drawImage(img as CanvasImageSource, 0, 0);
+                            const imgData = ctx.getImageData(0, 0, c.width, c.height);
+                            const d = imgData.data;
+                            for (let p = 0; p < d.length; p += 4) {
+                                const r = d[p];
+                                const g = d[p + 1];
+                                const b = d[p + 2];
+                                const maxC = Math.max(r, g, b);
+                                const chroma = maxC - Math.min(r, g, b);
+                                if (maxC < 78 && chroma < 24) {
+                                    d[p] = Math.round(r * 0.56);
+                                    d[p + 1] = Math.round(g * 0.86);
+                                    d[p + 2] = Math.min(255, Math.round(b * 1.85 + 22));
+                                }
+                            }
+                            ctx.putImageData(imgData, 0, 0);
+                            const tinted = new THREE.CanvasTexture(c);
+                            tinted.colorSpace = THREE.SRGBColorSpace;
+                            tinted.flipY = srcMap?.flipY ?? false;
+                            tinted.anisotropy = Math.min(4, maxAniso);
+                            tinted.needsUpdate = true;
+                            stdMat.map = tinted;
+                            createdTextures.push(tinted);
+                        }
+                    } catch {
+                        // Keep original suit texture if pixel manipulation fails
+                    }
+                }
+            }
+            stdMat.needsUpdate = true;
+        }
+    });
+
+    return createdTextures;
 }
 
 function isDarkDocumentTheme(): boolean {
@@ -227,11 +325,11 @@ export default function ThreeAvatarInterviewer({
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
     const [webglSupported, setWebglSupported] = useState(true);
-    const [assetMode, setAssetMode] = useState<'vrm' | 'glb' | 'prototype'>('prototype');
+    const [assetLoading, setAssetLoading] = useState(true);
+    const [assetMode, setAssetMode] = useState<'vrm' | 'glb' | 'prototype'>('glb');
     const [activeViseme, setActiveViseme] = useState('sil');
     const [speechAmp, setSpeechAmp] = useState(0);
 
-    // Live reactive props kept in refs so the single 60fps RAF loop reads latest without rebuilding Three.js
     const stateRef = useRef({
         aiState,
         stage,
@@ -249,7 +347,6 @@ export default function ThreeAvatarInterviewer({
     const telemetryCbRef = useRef(onTelemetry);
     telemetryCbRef.current = onTelemetry;
 
-    // Trigger natural gesture transitions cleanly on AI state transitions
     const prevAiStateRef = useRef<AvatarAIState>(aiState);
     useEffect(() => {
         const prev = prevAiStateRef.current;
@@ -268,7 +365,6 @@ export default function ThreeAvatarInterviewer({
         const container = containerRef.current;
         if (!canvas || !container) return;
 
-        // 1. Check WebGL capability safely before instantiating Three.js
         const probeCtx = canvas.getContext('webgl2') || canvas.getContext('webgl');
         if (!probeCtx) {
             setWebglSupported(false);
@@ -293,12 +389,25 @@ export default function ThreeAvatarInterviewer({
         renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.08;
+        renderer.toneMappingExposure = 1.05;
+        if (!isMobile) {
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        }
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 20);
-        camera.position.set(0, 0.09, 0.88);
-        camera.lookAt(0, 0.03, 0);
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const roomEnv = new RoomEnvironment();
+        const envRT = pmrem.fromScene(roomEnv, 0.04);
+        scene.environment = envRT.texture;
+        (scene as any).environmentIntensity = isDarkDocumentTheme() ? 0.34 : 0.44;
+        roomEnv.dispose();
+        pmrem.dispose();
+
+        // Natural corporate video-call portrait framing (chest/blazer lapels up + headroom)
+        const camera = new THREE.PerspectiveCamera(28, 16 / 9, 0.1, 20);
+        camera.position.set(0, 0.06, 1.04);
+        camera.lookAt(0, 0.025, 0);
 
         const updateSize = () => {
             if (disposed || !container) return;
@@ -313,13 +422,13 @@ export default function ThreeAvatarInterviewer({
         const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
         resizeObserver?.observe(container);
 
-        // 2. Studio backdrop & 3-point theme-aware lighting
         const studioEnv = createStudioEnvironment(scene, isDarkDocumentTheme());
-
         const themeObserver =
             typeof MutationObserver !== 'undefined'
                 ? new MutationObserver(() => {
-                      studioEnv.updateTheme(isDarkDocumentTheme());
+                      const dark = isDarkDocumentTheme();
+                      studioEnv.updateTheme(dark);
+                      (scene as any).environmentIntensity = dark ? 0.34 : 0.44;
                   })
                 : null;
         themeObserver?.observe(document.documentElement, {
@@ -327,7 +436,6 @@ export default function ThreeAvatarInterviewer({
             attributeFilter: ['class', 'data-theme'],
         });
 
-        // Reduced motion listener
         let reducedMotion =
             typeof window !== 'undefined' &&
             window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
@@ -337,27 +445,38 @@ export default function ThreeAvatarInterviewer({
         };
         motionQuery?.addEventListener?.('change', onMotionChange);
 
-        // 3. Mount fallback 3D prototype rig immediately so frame 1 is interactive & zero-delay,
-        //    and asynchronously check/upgrade if a custom external .vrm/.glb model is mounted.
-        let prototypeRig: ReturnType<typeof createAnanyaPrototypeRig> | null = createAnanyaPrototypeRig();
-        scene.add(prototypeRig.root);
-
+        let prototypeRig: ReturnType<typeof createAnanyaPrototypeRig> | null = null;
         let activeVrm: VRM | null = null;
         let activeExternalRoot: THREE.Object3D | null = null;
-        let rigBones: HumanoidRigBones = prototypeRig.bones;
-        let jawBone: THREE.Object3D | null = prototypeRig.jawBone;
-        let morphMeshes: THREE.Mesh[] = prototypeRig.morphMeshes;
-        let currentAssetMode: 'vrm' | 'glb' | 'prototype' = 'prototype';
-        let boneCount = 19;
-        let morphTargetCount = prototypeRig.morphMeshes[0]
-            ? Object.keys(prototypeRig.morphMeshes[0].morphTargetDictionary || {}).length
-            : 0;
+        let rigBones: HumanoidRigBones = {};
+        let jawBone: THREE.Object3D | null = null;
+        let morphMeshes: THREE.Mesh[] = [];
+        let currentAssetMode: 'vrm' | 'glb' | 'prototype' = 'glb';
+        let boneCount = 0;
+        let morphTargetCount = 0;
+        let extraDisposables: THREE.Texture[] = [];
 
-        const tryLoadExternalAvatar = async () => {
+        const mountFallbackPrototype = () => {
+            if (disposed) return;
+            prototypeRig = createAnanyaPrototypeRig();
+            scene.add(prototypeRig.root);
+            rigBones = { ...prototypeRig.bones, root: prototypeRig.root };
+            jawBone = prototypeRig.jawBone;
+            morphMeshes = prototypeRig.morphMeshes;
+            currentAssetMode = 'prototype';
+            boneCount = 19;
+            morphTargetCount = prototypeRig.morphMeshes[0]
+                ? Object.keys(prototypeRig.morphMeshes[0].morphTargetDictionary || {}).length
+                : 0;
+            setAssetMode('prototype');
+            setAssetLoading(false);
+        };
+
+        const loadExternalAvatar = async () => {
             const candidateUrls = [
                 process.env.NEXT_PUBLIC_AVATAR_MODEL_URL || '',
-                '/models/ananya_sharma.vrm',
                 '/models/ananya_sharma.glb',
+                '/models/ananya_sharma.vrm',
             ].filter(Boolean);
 
             for (const url of candidateUrls) {
@@ -368,38 +487,48 @@ export default function ThreeAvatarInterviewer({
                     if (!headResp.ok || contentType.includes('text/html')) continue;
 
                     const loader = new GLTFLoader();
+                    loader.setMeshoptDecoder(MeshoptDecoder);
                     loader.register((parser) => new VRMLoaderPlugin(parser));
+
                     const gltf = await loader.loadAsync(url);
                     if (disposed) return;
 
                     const vrm: VRM | undefined = (gltf.userData as any)?.vrm;
                     const loadedRoot = vrm ? vrm.scene : gltf.scene;
 
-                    // Compute bounds & frame chest-up corporate interview pose
-                    const box = new THREE.Box3().setFromObject(loadedRoot);
-                    const size = new THREE.Vector3();
-                    box.getSize(size);
-                    const targetHeight = 1.65;
-                    const scale = size.y > 0.1 ? targetHeight / size.y : 1;
-                    loadedRoot.scale.setScalar(scale);
-
-                    const scaledBox = new THREE.Box3().setFromObject(loadedRoot);
-                    loadedRoot.position.set(0, -scaledBox.max.y + 0.24, 0.02);
                     if (vrm) {
-                        // VRM 0.x faces -Z by default; VRM 1.0 faces +Z
                         loadedRoot.rotation.y = (vrm as any).meta?.metaVersion === '0' ? Math.PI : 0;
                     }
 
+                    scene.add(loadedRoot);
+                    loadedRoot.updateMatrixWorld(true);
+
                     const mapped = mapExternalSceneBones(loadedRoot, vrm);
 
-                    // Swap prototype rig cleanly once external 3D rig is parsed
-                    if (prototypeRig) {
-                        scene.remove(prototypeRig.root);
-                        prototypeRig.dispose();
-                        prototypeRig = null;
+                    // Align camera height accurately via facial eye/head bone coordinates
+                    // (immune to KHR_mesh_quantization AABB offsets)
+                    const anchorBone = mapped.bones.leftEye || mapped.bones.head;
+                    if (anchorBone) {
+                        const eyePos = new THREE.Vector3();
+                        anchorBone.getWorldPosition(eyePos);
+                        const headPos = new THREE.Vector3();
+                        (mapped.bones.head || anchorBone).getWorldPosition(headPos);
+                        const targetEyeY = mapped.bones.leftEye ? 0.088 : 0.015;
+                        loadedRoot.position.x -= headPos.x;
+                        loadedRoot.position.y += targetEyeY - eyePos.y;
+                        loadedRoot.position.z += 0.02 - headPos.z;
                     }
 
-                    scene.add(loadedRoot);
+                    // Convert A-pose/T-pose arms to relaxed seated corporate posture before animation baseline
+                    animCtrlRef.current.applySeatedCorporatePose(loadedRoot, mapped.bones);
+
+                    // Enhance PBR material finish & navy-blue blazer color harmony
+                    extraDisposables = enhanceCorporateAvatarMaterials(
+                        loadedRoot,
+                        renderer.capabilities.getMaxAnisotropy(),
+                        !isMobile
+                    );
+
                     activeVrm = vrm || null;
                     activeExternalRoot = loadedRoot;
                     rigBones = mapped.bones;
@@ -409,16 +538,18 @@ export default function ThreeAvatarInterviewer({
                     boneCount = mapped.boneCount;
                     morphTargetCount = mapped.morphTargetCount;
                     setAssetMode(currentAssetMode);
+                    setAssetLoading(false);
                     return;
-                } catch {
-                    // Continue to next candidate or keep prototype rig
+                } catch (err) {
+                    console.warn(`[3DAvatar] Failed to load ${url}, checking next source:`, err);
                 }
             }
+
+            mountFallbackPrototype();
         };
 
-        void tryLoadExternalAvatar();
+        void loadExternalAvatar();
 
-        // 4. Unified 60fps render, LipSyncEngine & AnimationController loop
         let rafId = 0;
         let lastTs = performance.now();
         let hudThrottleTs = 0;
@@ -432,29 +563,29 @@ export default function ThreeAvatarInterviewer({
 
             const current = stateRef.current;
 
-            // Update lip-sync morph targets + jaw bone locked to HTMLAudioElement.currentTime
             const lipTelemetry = lipSyncRef.current.updateMorphTargets(deltaSec, {
                 morphMeshes,
                 jawBone,
                 vrm: activeVrm,
             });
 
-            // Update skeleton gestures, blinking, gaze & breathing
-            const targetGesture = mapAIStateToGesture(current.aiState, current.stage);
-            animCtrlRef.current.update(
-                {
-                    deltaSec,
-                    elapsedSec,
-                    state: targetGesture,
-                    speechAmplitude: lipTelemetry.audioAmplitude,
-                    userAudioLevel: current.userAudioLevel,
-                    isUserSpeaking: current.isUserSpeaking,
-                    reducedMotion: Boolean(reducedMotion),
-                },
-                rigBones,
-                morphMeshes,
-                activeVrm
-            );
+            if (activeExternalRoot || prototypeRig) {
+                const targetGesture = mapAIStateToGesture(current.aiState, current.stage);
+                animCtrlRef.current.update(
+                    {
+                        deltaSec,
+                        elapsedSec,
+                        state: targetGesture,
+                        speechAmplitude: lipTelemetry.audioAmplitude,
+                        userAudioLevel: current.userAudioLevel,
+                        isUserSpeaking: current.isUserSpeaking,
+                        reducedMotion: Boolean(reducedMotion),
+                    },
+                    rigBones,
+                    morphMeshes,
+                    activeVrm
+                );
+            }
 
             if (activeVrm && typeof activeVrm.update === 'function') {
                 activeVrm.update(deltaSec);
@@ -462,7 +593,6 @@ export default function ThreeAvatarInterviewer({
 
             renderer.render(scene, camera);
 
-            // Throttle React HUD state updates to ~15Hz so WebGL stays 60fps smooth
             if (now - hudThrottleTs > 65) {
                 hudThrottleTs = now;
                 setActiveViseme(lipTelemetry.activeViseme);
@@ -490,6 +620,8 @@ export default function ThreeAvatarInterviewer({
             motionQuery?.removeEventListener?.('change', onMotionChange);
             studioEnv.dispose();
             prototypeRig?.dispose();
+            for (const tex of extraDisposables) tex.dispose();
+            envRT.dispose();
             if (activeExternalRoot) {
                 scene.remove(activeExternalRoot);
             }
@@ -524,7 +656,6 @@ export default function ThreeAvatarInterviewer({
 
     return (
         <div className="relative rounded-3xl overflow-hidden border border-[var(--border)] shadow-xl bg-slate-950/95">
-            {/* WebGL 3D Viewport */}
             <div ref={containerRef} className="relative w-full aspect-[16/10] sm:aspect-[16/9] min-h-[240px] max-h-[430px]">
                 <canvas
                     ref={canvasRef}
@@ -532,7 +663,13 @@ export default function ThreeAvatarInterviewer({
                     aria-label={`${interviewerName} 3D AI Interviewer`}
                 />
 
-                {/* Top-Left: Live Session & Interviewer State Pill */}
+                {assetLoading && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/75 backdrop-blur-sm gap-2.5 pointer-events-none">
+                        <div className="w-9 h-9 rounded-full border-2 border-cyan-400/30 border-t-cyan-400 animate-spin" />
+                        <span className="text-xs font-medium text-slate-200">Loading 3D Digital Human...</span>
+                    </div>
+                )}
+
                 <div className="absolute top-3 left-3 flex flex-wrap items-center gap-2 pointer-events-none">
                     <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/75 backdrop-blur-md border border-white/15 text-white text-[11px] font-semibold shadow-sm">
                         <span className={`w-2 h-2 rounded-full ${badge.dot}`} />
@@ -540,21 +677,21 @@ export default function ThreeAvatarInterviewer({
                     </div>
                 </div>
 
-                {/* Top-Right: Honest 3D Rig / Model Mode Badge */}
                 <div className="absolute top-3 right-3 pointer-events-none">
                     <span
                         title={
                             assetMode === 'prototype'
-                                ? 'Interactive Three.js rigged 3D prototype with synchronized ARKit lip morph targets'
-                                : `Loaded 3D ${assetMode.toUpperCase()} digital human rig`
+                                ? 'Interactive Three.js rigged 3D prototype fallback'
+                                : `Loaded 3D ${assetMode.toUpperCase()} rigged corporate human model`
                         }
                         className="px-2.5 py-1 rounded-full bg-slate-950/70 backdrop-blur-md border border-white/15 text-[10px] font-mono text-cyan-300"
                     >
-                        {assetMode === 'prototype' ? '3D Rigged Prototype' : `3D ${assetMode.toUpperCase()} Digital Human`}
+                        {assetMode === 'prototype'
+                            ? '3D Rigged Prototype'
+                            : `3D Rigged ${assetMode.toUpperCase()}`}
                     </span>
                 </div>
 
-                {/* Center-Bottom: Subtle Status & Lip-Synced Audio Indicator */}
                 <div className="absolute inset-x-0 bottom-0 p-3 sm:p-4 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-transparent flex flex-wrap items-end justify-between gap-3 pointer-events-none">
                     <div className="space-y-0.5">
                         <div className="flex items-center gap-2">
@@ -570,7 +707,6 @@ export default function ThreeAvatarInterviewer({
                         </p>
                     </div>
 
-                    {/* Subtle synchronized voice / mic meter */}
                     <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/75 backdrop-blur-md border border-white/15">
                         <div className="flex items-center gap-0.5 h-4">
                             {[0.55, 0.9, 1.0, 0.75, 0.5].map((weight, i) => {

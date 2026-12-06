@@ -246,37 +246,73 @@ export class LipSyncEngine {
       }
     };
 
+    let hasFaceMorphRig = false;
+    const visemeToRocketbox: Record<VisemeCode, string> = {
+      sil: 'AA_VI_00_Sil',
+      PP: 'AA_VI_01_PP',
+      FF: 'AA_VI_02_FF',
+      TH: 'AA_VI_03_TH',
+      DD: 'AA_VI_04_DD',
+      kk: 'AA_VI_05_KK',
+      CH: 'AA_VI_06_CH',
+      SS: 'AA_VI_07_SS',
+      nn: 'AA_VI_08_nn',
+      RR: 'AA_VI_09_RR',
+      aa: 'AA_VI_10_aa',
+      E: 'AA_VI_11_E',
+      ih: 'AA_VI_12_I',
+      oh: 'AA_VI_13_O',
+      ou: 'AA_VI_14_U',
+    };
+
     for (const mesh of targets.morphMeshes) {
       const dict = mesh.morphTargetDictionary;
       const inf = mesh.morphTargetInfluences;
       if (!dict || !inf) continue;
 
-      // ARKit compatible morph targets
-      setMorph(dict, inf, ['jawOpen', 'JawOpen'], this.cur.jawOpen);
-      setMorph(dict, inf, ['mouthClose', 'MouthClose'], this.cur.mouthClose);
-      setMorph(dict, inf, ['mouthFunnel', 'MouthFunnel'], this.cur.mouthFunnel);
-      setMorph(dict, inf, ['mouthPucker', 'MouthPucker'], this.cur.mouthPucker);
-      setMorph(dict, inf, ['mouthSmileLeft', 'MouthSmileLeft', 'mouthSmile', 'MouthSmile'], this.cur.mouthSmile);
-      setMorph(dict, inf, ['mouthSmileRight', 'MouthSmileRight'], this.cur.mouthSmile);
-      setMorph(dict, inf, ['mouthPressLeft', 'MouthPressLeft', 'mouthPress', 'MouthPress'], this.cur.mouthPress);
-      setMorph(dict, inf, ['mouthPressRight', 'MouthPressRight'], this.cur.mouthPress);
-      setMorph(dict, inf, ['mouthStretchLeft', 'MouthStretchLeft', 'mouthStretch', 'MouthStretch'], this.cur.mouthStretch);
-      setMorph(dict, inf, ['mouthStretchRight', 'MouthStretchRight'], this.cur.mouthStretch);
-      setMorph(dict, inf, ['tongueOut', 'TongueOut'], this.cur.tongueOut);
+      if (dict['AA_VI_10_aa'] !== undefined || dict['AK_25_JawOpen'] !== undefined || dict['jawOpen'] !== undefined) {
+        hasFaceMorphRig = true;
+      }
 
-      // Oculus viseme morph targets
+      const hasDedicatedVisemes = dict['AA_VI_10_aa'] !== undefined;
+
+      // ARKit & Rocketbox AK_* compatible morph targets
+      // When AA_VI_* visemes drive primary mouth shape, keep AK_25_JawOpen gentle so jaw does not over-open
+      const jawWeight = hasDedicatedVisemes ? this.cur.jawOpen * 0.22 : this.cur.jawOpen;
+      setMorph(dict, inf, ['jawOpen', 'JawOpen', 'AK_25_JawOpen'], jawWeight);
+      setMorph(dict, inf, ['mouthClose', 'MouthClose', 'AK_27_MouthClose'], this.cur.mouthClose);
+      setMorph(dict, inf, ['mouthFunnel', 'MouthFunnel', 'AK_32_MouthFunnel'], hasDedicatedVisemes ? this.cur.mouthFunnel * 0.35 : this.cur.mouthFunnel);
+      setMorph(dict, inf, ['mouthPucker', 'MouthPucker', 'AK_38_MouthPucker'], hasDedicatedVisemes ? this.cur.mouthPucker * 0.35 : this.cur.mouthPucker);
+      setMorph(dict, inf, ['mouthSmileLeft', 'MouthSmileLeft', 'mouthSmile', 'MouthSmile', 'AK_44_MouthSmileLeft'], this.cur.mouthSmile);
+      setMorph(dict, inf, ['mouthSmileRight', 'MouthSmileRight', 'AK_45_MouthSmileRight'], this.cur.mouthSmile);
+      setMorph(dict, inf, ['mouthPressLeft', 'MouthPressLeft', 'mouthPress', 'MouthPress', 'AK_36_MouthPressLeft'], this.cur.mouthPress);
+      setMorph(dict, inf, ['mouthPressRight', 'MouthPressRight', 'AK_37_MouthPressRight'], this.cur.mouthPress);
+      setMorph(dict, inf, ['mouthStretchLeft', 'MouthStretchLeft', 'mouthStretch', 'MouthStretch', 'AK_46_MouthStretchLeft'], this.cur.mouthStretch);
+      setMorph(dict, inf, ['mouthStretchRight', 'MouthStretchRight', 'AK_47_MouthStretchRight'], this.cur.mouthStretch);
+      setMorph(dict, inf, ['tongueOut', 'TongueOut', 'AK_52_TongueOut'], this.cur.tongueOut);
+
+      // Oculus & Rocketbox AA_VI_* viseme morph targets
       const oculusKeys: VisemeCode[] = ['sil', 'PP', 'FF', 'TH', 'DD', 'kk', 'CH', 'SS', 'nn', 'RR', 'aa', 'E', 'ih', 'oh', 'ou'];
       for (const k of oculusKeys) {
-        const key = k === 'ih' ? 'viseme_I' : k === 'oh' ? 'viseme_O' : k === 'ou' ? 'viseme_U' : `viseme_${k}`;
-        if (dict[key] !== undefined) {
-          const targetVal = codeStr === k ? Math.max(0.55, this.cur.jawOpen + 0.35) : 0;
-          inf[dict[key]] += (targetVal - inf[dict[key]]) * 0.45;
+        const oculusKey = k === 'ih' ? 'viseme_I' : k === 'oh' ? 'viseme_O' : k === 'ou' ? 'viseme_U' : `viseme_${k}`;
+        const rbKey = visemeToRocketbox[k];
+        const ampScale = this.active
+          ? k === 'sil'
+            ? 0.2
+            : Math.min(0.92, Math.max(0.42, 0.38 + this.cur.jawOpen * 0.68))
+          : 0;
+
+        for (const key of [oculusKey, rbKey]) {
+          if (dict[key] !== undefined) {
+            const targetVal = codeStr === k ? ampScale : 0;
+            inf[dict[key]] += (targetVal - inf[dict[key]]) * 0.42;
+          }
         }
       }
     }
 
-    // Jaw bone rotation
-    if (targets.jawBone) {
+    // Jaw bone rotation only when mesh lacks built-in jaw/viseme morph targets
+    if (targets.jawBone && !hasFaceMorphRig) {
       const restX = targets.jawRestRotX ?? 0;
       targets.jawBone.rotation.x = restX + this.cur.jawOpen * 0.24;
     }
