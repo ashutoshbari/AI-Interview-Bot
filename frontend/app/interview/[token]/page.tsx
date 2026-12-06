@@ -20,7 +20,9 @@ import {
 import { startVoiceSession, VoiceSessionController } from '@/lib/voice';
 import { LipSyncEngine } from '@/lib/LipSyncEngine';
 import { AvatarAnimationController } from '@/lib/AvatarAnimationController';
-import FemaleInterviewerAvatar, { AvatarAIState } from '@/components/FemaleInterviewerAvatar';
+import { AudioPlaybackController } from '@/lib/AudioPlaybackController';
+import { type InterviewState, toAvatarAIState } from '@/lib/InterviewStateManager';
+import FemaleInterviewerAvatar from '@/components/FemaleInterviewerAvatar';
 import LoadingState from '@/components/LoadingState';
 
 const STAGE_META: Record<string, { label: string; icon: string; color: string }> = {
@@ -77,7 +79,9 @@ export default function TokenInterviewPage() {
   const [question, setQuestion] = useState<Question | null>(null);
   const [questionNum, setQuestionNum] = useState(1);
   const [answer, setAnswer] = useState('');
-  const [aiState, setAiState] = useState<AvatarAIState>('preparing');
+  const [interviewState, setInterviewState] = useState<InterviewState>('PREPARING');
+  const aiState = toAvatarAIState(interviewState);
+  const isListening = interviewState === 'LISTENING';
   const [loading, setLoading] = useState(false);
   const [generatingReport, setGeneratingReport] = useState(false);
   const [completedStages, setCompletedStages] = useState<string[]>([]);
@@ -89,7 +93,7 @@ export default function TokenInterviewPage() {
   const [isVoiceMode, setIsVoiceMode] = useState(true);
   const [isMuted, setIsMuted] = useState(false);
   const [liveTranscript, setLiveTranscript] = useState('');
-  const [isListening, setIsListening] = useState(false);
+  const [pauseCountdown, setPauseCountdown] = useState<number | null>(null);
   const [isReconnecting, setIsReconnecting] = useState(false);
   const [visemeFrame, setVisemeFrame] = useState<AvatarVisemeFrame | null>(null);
   const [avatarStatusDetail, setAvatarStatusDetail] = useState('');
@@ -114,6 +118,8 @@ export default function TokenInterviewPage() {
   if (!lipSyncEngineRef.current) lipSyncEngineRef.current = new LipSyncEngine();
   const avatarAnimRef = useRef<AvatarAnimationController | null>(null);
   if (!avatarAnimRef.current) avatarAnimRef.current = new AvatarAnimationController();
+  const audioCtrlRef = useRef<AudioPlaybackController | null>(null);
+  if (!audioCtrlRef.current) audioCtrlRef.current = new AudioPlaybackController(lipSyncEngineRef.current);
   const currentStageRef = useRef(currentStage);
   currentStageRef.current = currentStage;
   const isVoiceModeRef = useRef(isVoiceMode);
@@ -127,6 +133,7 @@ export default function TokenInterviewPage() {
   }, [question]);
 
   useEffect(() => () => {
+    audioCtrlRef.current?.stop();
     speechPlaybackRef.current?.stop();
     voiceSessionRef.current?.stop();
   }, []);
@@ -219,45 +226,47 @@ export default function TokenInterviewPage() {
   // ── TTS Voice Output ────────────────────────────────────────────────────────
   const speak = useCallback(
     (text: string, onEnd?: () => void, preloaded?: TTSVisemePayload | null) => {
-      speechPlaybackRef.current?.stop();
+      voiceSessionRef.current?.stop();
+      voiceSessionRef.current = null;
+      setPauseCountdown(null);
+      setTimerActive(false);
+      audioCtrlRef.current?.stop();
       setVisemeFrame(null);
+
       if (isMuted) {
-        setAiState('idle');
+        setInterviewState('READY');
         if (onEnd) onEnd();
         return;
       }
 
-      setAiState(preloaded?.audio_base64 ? 'speaking' : 'preparing');
-      if (!preloaded?.audio_base64) {
-        setAvatarStatusDetail('Ananya is preparing the next question...');
-      } else {
-        setAvatarStatusDetail('');
-      }
-      speechPlaybackRef.current = speakWithTTS(text, {
+      setInterviewState(preloaded?.audio_base64 ? 'SPEAKING' : 'PREPARING');
+      setAvatarStatusDetail(preloaded?.audio_base64 ? '' : 'Ananya is preparing the next question...');
+
+      audioCtrlRef.current?.play(text, {
         preloaded,
-        onSpeechEngineBind: (payload, audio, envelope) => {
-          lipSyncEngineRef.current?.loadSpeech(payload);
-          lipSyncEngineRef.current?.synchronizeAudio(audio, envelope);
-          const stageNow = currentStageRef.current;
-          avatarAnimRef.current?.triggerTransient(
-            stageNow === 'greeting' ? 'GREETING' : stageNow === 'closing' ? 'CLOSING' : 'EXPLAINING',
-            2200
-          );
-        },
-        onSpeechEngineStop: () => {
-          lipSyncEngineRef.current?.stopLipSync();
+        muted: isMuted,
+        onPreparing: () => {
+          setInterviewState('PREPARING');
+          setAvatarStatusDetail('Ananya is preparing the next question...');
         },
         onPlaybackStarted: () => {
           setAvatarStatusDetail('');
-          setAiState('speaking');
+          setInterviewState('SPEAKING');
+          const stageNow = currentStageRef.current;
+          avatarAnimRef.current?.triggerTransient(
+            stageNow === 'greeting' ? 'GREETING' : stageNow === 'closing' ? 'CLOSING' : 'EXPLAINING',
+            2400
+          );
         },
-        onVisemeFrame: (frame) => setVisemeFrame(frame),
         onEnd: () => {
-          lipSyncEngineRef.current?.stopLipSync();
           setVisemeFrame(null);
           setAvatarStatusDetail('');
-          setAiState('idle');
+          setInterviewState('READY');
           if (onEnd) onEnd();
+        },
+        onAutoplayBlocked: () => {
+          setAvatarStatusDetail('Click Replay audio or Enable mic to hear the question.');
+          setInterviewState('READY');
         },
       });
     },
@@ -265,12 +274,12 @@ export default function TokenInterviewPage() {
   );
 
   const stopSpeaking = useCallback(() => {
+    audioCtrlRef.current?.stop();
     speechPlaybackRef.current?.stop();
     speechPlaybackRef.current = null;
-    lipSyncEngineRef.current?.stopLipSync();
     setVisemeFrame(null);
     setAvatarStatusDetail('');
-    setAiState('idle');
+    setInterviewState('READY');
   }, []);
 
   // ── Microphone & Speech Recognition ─────────────────────────────────────────
@@ -278,7 +287,11 @@ export default function TokenInterviewPage() {
     voiceSessionRef.current?.stop();
     voiceSessionRef.current = null;
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-    setIsListening(false);
+    setTimerActive(false);
+    setAudioLevel(0);
+    setIsUserSpeaking(false);
+    setPauseCountdown(null);
+    setInterviewState((prev) => (prev === 'LISTENING' ? 'READY' : prev));
   }, []);
 
   const startListening = useCallback(async () => {
@@ -289,7 +302,7 @@ export default function TokenInterviewPage() {
     setLiveTranscript('');
     setAnswer('');
     answerRef.current = '';
-
+    setPauseCountdown(null);
     setTimeLeft(RESPONSE_SECONDS);
     setTimerActive(true);
 
@@ -298,10 +311,15 @@ export default function TokenInterviewPage() {
         setLiveTranscript(text);
         setAnswer(text);
         answerRef.current = text;
+        if (text.trim().length > 0) setTimerActive(false);
       },
       onAudioLevel: (level, speaking) => {
         setAudioLevel(level);
         setIsUserSpeaking(speaking);
+        if (speaking) setTimerActive(false);
+      },
+      onPauseCountdown: (secs) => {
+        setPauseCountdown(secs);
       },
       onAutoSilence: (text) => {
         if (!isProcessingRef.current) {
@@ -313,8 +331,8 @@ export default function TokenInterviewPage() {
       onPermissionDenied: () => {
         setMicStatus('denied');
         setIsVoiceMode(false);
-        setIsListening(false);
-        setAiState('idle');
+        setTimerActive(false);
+        setInterviewState('READY');
       },
     });
 
@@ -325,8 +343,8 @@ export default function TokenInterviewPage() {
     }
 
     voiceSessionRef.current = session;
-    setIsListening(true);
-    setAiState('listening');
+    setAvatarStatusDetail('');
+    setInterviewState('LISTENING');
   }, [stopListening]);
 
   // Barge-in: Candidate interruption stops AI speaking
@@ -364,7 +382,7 @@ export default function TokenInterviewPage() {
   const startInterviewSession = async () => {
     setLoading(true);
     setErrorMessage('');
-    setAiState('preparing');
+    setInterviewState('PREPARING');
     try {
       const qs = await getQuestionsByToken(token, true);
       if (qs && qs.length > 0) {
@@ -382,14 +400,14 @@ export default function TokenInterviewPage() {
             q.tts
           );
         } else {
-          setAiState('idle');
+          setInterviewState('READY');
         }
       } else {
-        setAiState('error');
+        setInterviewState('ERROR');
         setErrorMessage('The interview service returned no questions. Please retry.');
       }
     } catch (e: any) {
-      setAiState('error');
+      setInterviewState('ERROR');
       setErrorMessage(e?.response?.data?.detail || 'Could not load interview questions. Please retry.');
     } finally {
       setLoading(false);
@@ -400,14 +418,61 @@ export default function TokenInterviewPage() {
   const processSubmission = useCallback(
     async (submittedAnswer: string) => {
       if (isProcessingRef.current || !currentQuestionRef.current) return;
-      if (!submittedAnswer.trim()) {
+      const trimmed = submittedAnswer.trim();
+      const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+
+      // Spoken repeat-question support
+      if (
+        trimmed &&
+        wordCount <= 12 &&
+        /\b(repeat( that| the question)?|say (that|it) again|didn'?t (catch|hear)|pardon)\b/i.test(trimmed)
+      ) {
+        stopListening();
+        setAnswer('');
+        setLiveTranscript('');
+        speak(`Of course. Here is the question again. ${currentQuestionRef.current.question}`, () => {
+          if (isVoiceModeRef.current && !isMuted) startListening();
+        });
+        return;
+      }
+
+      // Spoken clarification support without advancing question order
+      if (
+        trimmed &&
+        wordCount <= 20 &&
+        /\b(explain what you mean|what do you mean|clarify|elaborate on (this|the) question|don'?t understand (the|this) question|could you rephrase)\b/i.test(trimmed)
+      ) {
+        isProcessingRef.current = true;
+        stopListening();
+        setAnswer('');
+        setLiveTranscript('');
+        setInterviewState('THINKING');
+        setAvatarStatusDetail('Ananya is clarifying the question...');
+        avatarAnimRef.current?.triggerTransient('CLARIFYING', 3000);
+        try {
+          const res = await clarifyQuestionByToken(token, currentQuestionRef.current.question, trimmed);
+          avatarAnimRef.current?.triggerTransient('CLARIFYING', 3500);
+          speak(res.ai_response, () => {
+            if (isVoiceModeRef.current && !isMuted) startListening();
+          });
+        } catch {
+          speak('Let me clarify that simply: walk me through your approach and a concrete example from your experience.', () => {
+            if (isVoiceModeRef.current && !isMuted) startListening();
+          });
+        } finally {
+          isProcessingRef.current = false;
+        }
+        return;
+      }
+
+      if (!trimmed) {
         submittedAnswer = '[No verbal answer recorded — timer elapsed]';
       }
 
       isProcessingRef.current = true;
       stopListening();
       setTimerActive(false);
-      setAiState('evaluating');
+      setInterviewState('EVALUATING');
       setAvatarStatusDetail('Ananya is reviewing your answer...');
 
       try {
@@ -418,12 +483,12 @@ export default function TokenInterviewPage() {
           true
         );
 
-        setAiState('thinking');
+        setInterviewState('THINKING');
         setAvatarStatusDetail('Ananya is preparing the next question...');
 
         if (result.interview_complete || !result.next_question) {
           setCompletedStages(STAGE_ORDER);
-          setAiState('completed');
+          setInterviewState('COMPLETED');
           setAvatarStatusDetail('');
           avatarAnimRef.current?.triggerTransient('CLOSING', 4000);
           speak(
@@ -458,7 +523,7 @@ export default function TokenInterviewPage() {
           );
         }
       } catch {
-        setAiState('recovering');
+        setInterviewState('RECOVERING');
       } finally {
         isProcessingRef.current = false;
       }
@@ -873,12 +938,26 @@ export default function TokenInterviewPage() {
           <div className="glass-card p-5 flex flex-col gap-3 flex-1 border border-[var(--border)]">
             
             <div className="flex items-center justify-between pb-2 border-b border-[var(--border)]">
-              <span className="text-xs font-bold text-[var(--text-primary)]">Live Answer Studio</span>
-              {timerActive && (
+              <span className="text-xs font-bold text-[var(--text-primary)]">
+                {isUserSpeaking
+                  ? '🎙️ Catching Your Voice...'
+                  : interviewState === 'LISTENING'
+                  ? '🎙️ Listening — Speak Freely'
+                  : interviewState === 'SPEAKING'
+                  ? '🔊 Ananya is Speaking...'
+                  : 'Live Answer Studio'}
+              </span>
+              {pauseCountdown !== null ? (
+                <span className="font-mono text-xs font-bold text-amber-500">
+                  Submitting in {pauseCountdown}s
+                </span>
+              ) : timerActive && isListening && !isUserSpeaking && !liveTranscript.trim() ? (
                 <span className={`font-mono text-xs font-bold ${timerColor}`}>
                   00:{String(timeLeft).padStart(2, '0')}
                 </span>
-              )}
+              ) : isListening && (isUserSpeaking || liveTranscript.trim()) ? (
+                <span className="text-[11px] font-medium text-emerald-500">No time limit</span>
+              ) : null}
             </div>
 
             {isVoiceMode ? (
@@ -886,7 +965,7 @@ export default function TokenInterviewPage() {
                 <p className="whitespace-pre-wrap leading-relaxed">
                   {liveTranscript || answer || (
                     <span className="text-[var(--text-muted)] italic">
-                      {aiState === 'speaking' ? 'AI is speaking. Listening will begin automatically...' : 'Speak into your microphone. Auto-submits upon 2.4s silence.'}
+                      {aiState === 'speaking' ? 'AI is speaking. Listening will begin automatically...' : 'Speak into your microphone. Auto-submits 15s after you finish speaking.'}
                     </span>
                   )}
                 </p>

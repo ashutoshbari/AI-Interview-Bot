@@ -17,7 +17,9 @@ import {
 import { startVoiceSession, VoiceSessionController } from '@/lib/voice';
 import { LipSyncEngine } from '@/lib/LipSyncEngine';
 import { AvatarAnimationController } from '@/lib/AvatarAnimationController';
-import FemaleInterviewerAvatar, { AvatarAIState } from '@/components/FemaleInterviewerAvatar';
+import { AudioPlaybackController } from '@/lib/AudioPlaybackController';
+import { type InterviewState, toAvatarAIState } from '@/lib/InterviewStateManager';
+import FemaleInterviewerAvatar from '@/components/FemaleInterviewerAvatar';
 import LoadingState from '@/components/LoadingState';
 
 // ── Multi-Stage State Machine Map ─────────────────────────────────────────────
@@ -57,7 +59,10 @@ function InterviewContent() {
   const [question, setQuestion] = useState<Question | null>(null);
   const [questionNum, setQuestionNum] = useState(1);
   const [answer, setAnswer] = useState('');
-  const [aiState, setAiState] = useState<AvatarAIState>('preparing');
+  const [interviewState, setInterviewState] = useState<InterviewState>('PREPARING');
+  const aiState = toAvatarAIState(interviewState);
+  const isListening = interviewState === 'LISTENING';
+  const isTranscribing = interviewState === 'TRANSCRIBING';
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [isComplete, setIsComplete] = useState(false);
@@ -73,10 +78,8 @@ function InterviewContent() {
   const [isMuted, setIsMuted] = useState(false);
   const [micPermission, setMicPermission] = useState<'unknown' | 'granted' | 'denied'>('unknown');
   const [liveTranscript, setLiveTranscript] = useState('');
-  const [isListening, setIsListening] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [voiceModeNotice, setVoiceModeNotice] = useState('');
-  const [isTranscribing, setIsTranscribing] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [isUserSpeaking, setIsUserSpeaking] = useState(false);
   const [pauseCountdown, setPauseCountdown] = useState<number | null>(null);
@@ -111,6 +114,8 @@ function InterviewContent() {
   if (!lipSyncEngineRef.current) lipSyncEngineRef.current = new LipSyncEngine();
   const avatarAnimRef = useRef<AvatarAnimationController | null>(null);
   if (!avatarAnimRef.current) avatarAnimRef.current = new AvatarAnimationController();
+  const audioCtrlRef = useRef<AudioPlaybackController | null>(null);
+  if (!audioCtrlRef.current) audioCtrlRef.current = new AudioPlaybackController(lipSyncEngineRef.current);
   const currentStageRef = useRef(currentStage);
   currentStageRef.current = currentStage;
   const isVoiceModeRef = useRef(isVoiceMode);
@@ -134,6 +139,7 @@ function InterviewContent() {
   }, []);
 
   useEffect(() => () => {
+    audioCtrlRef.current?.stop();
     speechPlaybackRef.current?.stop();
     voiceSessionRef.current?.stop();
   }, []);
@@ -141,55 +147,49 @@ function InterviewContent() {
   // ── TTS: Autonomous AI Speech ────────────────────────────────────────────────
   const speak = useCallback(
     (text: string, onEnd?: () => void, preloaded?: TTSVisemePayload | null) => {
-      speechPlaybackRef.current?.stop();
+      voiceSessionRef.current?.stop();
+      voiceSessionRef.current = null;
+      setPauseCountdown(null);
+      setTimerActive(false);
+      audioCtrlRef.current?.stop();
       setVisemeFrame(null);
+
       if (isMuted) {
-        setAiState('idle');
+        setInterviewState('READY');
         if (onEnd) onEnd();
         return;
       }
 
-      setAiState(preloaded?.audio_base64 ? 'speaking' : 'preparing');
-      if (!preloaded?.audio_base64) {
-        setAvatarStatusDetail('Ananya is preparing the next question...');
-      } else {
-        setAvatarStatusDetail('');
-      }
+      setInterviewState(preloaded?.audio_base64 ? 'SPEAKING' : 'PREPARING');
+      setAvatarStatusDetail(preloaded?.audio_base64 ? '' : 'Ananya is preparing the next question...');
       setAutoplayBlocked(false);
-      speechPlaybackRef.current = speakWithTTS(text, {
+
+      audioCtrlRef.current?.play(text, {
         preloaded,
-        onSpeechEngineBind: (payload, audio, envelope) => {
-          lipSyncEngineRef.current?.loadSpeech(payload);
-          lipSyncEngineRef.current?.synchronizeAudio(audio, envelope);
-          const stageNow = currentStageRef.current;
-          avatarAnimRef.current?.triggerTransient(
-            stageNow === 'greeting' ? 'GREETING' : stageNow === 'closing' ? 'CLOSING' : 'EXPLAINING',
-            2200
-          );
-        },
-        onSpeechEngineStop: () => {
-          lipSyncEngineRef.current?.stopLipSync();
+        muted: isMuted,
+        onPreparing: () => {
+          setInterviewState('PREPARING');
+          setAvatarStatusDetail('Ananya is preparing the next question...');
         },
         onPlaybackStarted: () => {
           setAvatarStatusDetail('');
-          setAiState('speaking');
-        },
-        onVisemeFrame: (frame) => {
-          setVisemeFrame(frame);
+          setInterviewState('SPEAKING');
+          const stageNow = currentStageRef.current;
+          avatarAnimRef.current?.triggerTransient(
+            stageNow === 'greeting' ? 'GREETING' : stageNow === 'closing' ? 'CLOSING' : 'EXPLAINING',
+            2400
+          );
         },
         onEnd: () => {
-          lipSyncEngineRef.current?.stopLipSync();
           setVisemeFrame(null);
           setAvatarStatusDetail('');
-          setAiState('idle');
+          setInterviewState('READY');
           if (onEnd) onEnd();
         },
         onAutoplayBlocked: () => {
           setAutoplayBlocked(true);
-          setAiState('idle');
-        },
-        onLatencyMeasured: ({ ttsLatencyMs, speechSessionId }) => {
-          console.info(`[AvatarTTS] session=${speechSessionId.slice(0, 8)} tts_latency_ms=${ttsLatencyMs}`);
+          setAvatarStatusDetail('Click Enable Audio & Microphone to begin.');
+          setInterviewState('READY');
         },
       });
     },
@@ -197,12 +197,12 @@ function InterviewContent() {
   );
 
   const stopSpeaking = useCallback(() => {
+    audioCtrlRef.current?.stop();
     speechPlaybackRef.current?.stop();
     speechPlaybackRef.current = null;
-    lipSyncEngineRef.current?.stopLipSync();
     setVisemeFrame(null);
     setAvatarStatusDetail('');
-    setAiState('idle');
+    setInterviewState('READY');
   }, []);
 
   // ── Microphone & Automatic Speech Recognition ────────────────────────────────
@@ -210,10 +210,11 @@ function InterviewContent() {
     voiceSessionRef.current?.stop();
     voiceSessionRef.current = null;
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
-    setIsListening(false);
+    setTimerActive(false);
     setAudioLevel(0);
     setIsUserSpeaking(false);
     setPauseCountdown(null);
+    setInterviewState((prev) => (prev === 'LISTENING' ? 'READY' : prev));
   }, []);
 
   const startListening = useCallback(async () => {
@@ -226,7 +227,8 @@ function InterviewContent() {
     answerRef.current = '';
     setVoiceModeNotice('');
     setPauseCountdown(null);
-    setTimerActive(false);
+    setTimeLeft(RESPONSE_SECONDS);
+    setTimerActive(true);
     lastSpeechTimeRef.current = Date.now();
 
     const session = await startVoiceSession({
@@ -235,10 +237,16 @@ function InterviewContent() {
         setAnswer(text);
         answerRef.current = text;
         lastSpeechTimeRef.current = Date.now();
+        if (text.trim().length > 0) {
+          setTimerActive(false);
+        }
       },
       onAudioLevel: (level, speaking) => {
         setAudioLevel(level);
         setIsUserSpeaking(speaking);
+        if (speaking) {
+          setTimerActive(false);
+        }
       },
       onPauseCountdown: (secs) => {
         setPauseCountdown(secs);
@@ -251,8 +259,8 @@ function InterviewContent() {
       onPermissionDenied: () => {
         setMicPermission('denied');
         setIsVoiceMode(false);
-        setIsListening(false);
-        setAiState('idle');
+        setTimerActive(false);
+        setInterviewState('READY');
       },
       onFallbackMode: (reason) => {
         setVoiceModeNotice(reason);
@@ -267,8 +275,8 @@ function InterviewContent() {
 
     voiceSessionRef.current = session;
     setMicPermission('granted');
-    setIsListening(true);
-    setAiState('listening');
+    setAvatarStatusDetail('');
+    setInterviewState('LISTENING');
   }, []);
 
   // Barge-in: Candidate interruption stops AI speaking
@@ -292,10 +300,14 @@ function InterviewContent() {
           if (!isProcessingRef.current) {
             if (!silencePromptShown && !answerRef.current.trim()) {
               setSilencePromptShown(true);
-              speak("Take your time. I'm listening.", () => {
+              stopListening();
+              speak("Take your time. Whenever you're ready, go ahead.", () => {
                 setTimeLeft(25);
-                setTimerActive(true);
-                if (isVoiceModeRef.current && !isMuted) startListening();
+                if (isVoiceModeRef.current && !isMuted) {
+                  startListening();
+                } else {
+                  setTimerActive(true);
+                }
               });
             } else {
               handleAutoSubmit();
@@ -320,7 +332,7 @@ function InterviewContent() {
     setError('');
 
     const maxAttempts = 3;
-    setAiState('preparing');
+    setInterviewState('PREPARING');
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         const qs = await getQuestions(candidateId, true);
@@ -340,10 +352,10 @@ function InterviewContent() {
               q.tts
             );
           } else {
-            setAiState('idle');
+            setInterviewState('READY');
           }
         } else {
-          setAiState('error');
+          setInterviewState('ERROR');
           setError('The interview service returned no questions. Please retry.');
         }
         setLoading(false);
@@ -353,11 +365,11 @@ function InterviewContent() {
         const status = e?.response?.status;
         const isTransient = !status || status >= 500;
         if (isTransient && attempt < maxAttempts) {
-          setAiState('recovering');
+          setInterviewState('RECOVERING');
           await new Promise((r) => setTimeout(r, 2000));
           continue;
         }
-        setAiState('error');
+        setInterviewState('ERROR');
         setError(e?.response?.data?.detail || "We're reconnecting your AI interviewer. Your progress is safe.");
       }
     }
@@ -392,6 +404,35 @@ function InterviewContent() {
         return;
       }
 
+      // Handle natural spoken clarification request without advancing question order
+      if (
+        trimmed &&
+        wordCount <= 20 &&
+        /\b(explain what you mean|what do you mean|clarify|elaborate on (this|the) question|don'?t understand (the|this) question|could you rephrase)\b/i.test(trimmed)
+      ) {
+        isProcessingRef.current = true;
+        stopListening();
+        setAnswer('');
+        setLiveTranscript('');
+        setInterviewState('THINKING');
+        setAvatarStatusDetail('Ananya is clarifying the question...');
+        avatarAnimRef.current?.triggerTransient('CLARIFYING', 3000);
+        try {
+          const res = await clarifyQuestion(candidateId, currentQuestionRef.current.question, trimmed);
+          avatarAnimRef.current?.triggerTransient('CLARIFYING', 3500);
+          speak(res.ai_response, () => {
+            if (isVoiceModeRef.current && !isMuted) startListening();
+          });
+        } catch {
+          speak('Let me rephrase that simply for you. Focus on your practical approach and any concrete example from your experience.', () => {
+            if (isVoiceModeRef.current && !isMuted) startListening();
+          });
+        } finally {
+          isProcessingRef.current = false;
+        }
+        return;
+      }
+
       if (!trimmed) {
         submittedAnswer = '[No answer provided — response interval elapsed]';
       }
@@ -399,7 +440,7 @@ function InterviewContent() {
       isProcessingRef.current = true;
       stopListening();
       setTimerActive(false);
-      setAiState('evaluating');
+      setInterviewState('EVALUATING');
       setAvatarStatusDetail('Ananya is reviewing your answer...');
       setError('');
 
@@ -411,12 +452,12 @@ function InterviewContent() {
           true
         );
 
-        setAiState('thinking');
+        setInterviewState('THINKING');
         setAvatarStatusDetail('Ananya is preparing the next question...');
 
         if (result.interview_complete || !result.next_question) {
           setIsComplete(true);
-          setAiState('completed');
+          setInterviewState('COMPLETED');
           setAvatarStatusDetail('');
           avatarAnimRef.current?.triggerTransient('CLOSING', 4000);
           setCompletedStages(STAGE_ORDER);
@@ -457,7 +498,7 @@ function InterviewContent() {
         }
       } catch (e: any) {
         setError("We're reconnecting your AI interviewer. Your interview progress is safe.");
-        setAiState('recovering');
+        setInterviewState('RECOVERING');
       } finally {
         isProcessingRef.current = false;
       }
@@ -487,8 +528,8 @@ function InterviewContent() {
   const handleManualVoiceSubmit = async () => {
     if (isProcessingRef.current || isSubmittingVoiceRef.current || isTranscribing) return;
     isSubmittingVoiceRef.current = true;
-    setIsTranscribing(true);
-    setAiState('transcribing');
+    setInterviewState('TRANSCRIBING');
+    setAvatarStatusDetail('Transcribing your response...');
     try {
       let text = answerRef.current || answer;
       if (voiceSessionRef.current) {
@@ -498,17 +539,17 @@ function InterviewContent() {
       } else {
         stopListening();
       }
-      setIsListening(false);
       if (!text || !text.trim()) {
         setError('No speech detected. Please speak clearly or switch to Text Mode.');
         if (isVoiceModeRef.current && !isMuted && !isPaused) {
-          startListening();
+          await startListening();
+        } else {
+          setInterviewState('READY');
         }
         return;
       }
       await processSubmission(text);
     } finally {
-      setIsTranscribing(false);
       isSubmittingVoiceRef.current = false;
     }
   };
@@ -780,15 +821,23 @@ function InterviewContent() {
           {/* Response Container */}
           <div className="glass-card p-6 flex flex-col gap-4 flex-1 border border-[var(--border)]">
             
-            {/* Top: Listening Status & 15s Post-Speech Pause Indicator */}
+            {/* Top: Synchronized Interview State & Response Timer */}
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
               <div className="flex items-center gap-2">
-                <span className={`w-2.5 h-2.5 rounded-full ${isUserSpeaking ? 'bg-emerald-400 animate-ping' : isListening ? 'bg-cyan-400 animate-pulse' : 'bg-slate-400'}`} />
+                <span className={`w-2.5 h-2.5 rounded-full ${isUserSpeaking ? 'bg-emerald-400 animate-ping' : isListening ? 'bg-cyan-400 animate-pulse' : interviewState === 'SPEAKING' ? 'bg-purple-400 animate-pulse' : 'bg-slate-400'}`} />
                 <span className="text-xs font-bold text-[var(--text-primary)]">
                   {isUserSpeaking
                     ? '🎙️ Catching Your Voice...'
-                    : aiState === 'listening'
+                    : interviewState === 'LISTENING'
                     ? '🎙️ Listening — Speak Freely'
+                    : interviewState === 'SPEAKING'
+                    ? '🔊 Ananya is Speaking...'
+                    : interviewState === 'TRANSCRIBING'
+                    ? '📝 Processing Your Answer...'
+                    : interviewState === 'EVALUATING' || interviewState === 'THINKING' || interviewState === 'PREPARING'
+                    ? '⏳ Preparing Next Step...'
+                    : autoplayBlocked
+                    ? '🔊 Enable Audio to Start'
                     : '🎙️ Candidate Response'}
                 </span>
               </div>
@@ -797,13 +846,17 @@ function InterviewContent() {
                 <div className="flex items-center gap-2">
                   {pauseCountdown !== null ? (
                     <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 font-mono text-[11px] font-bold text-amber-500">
-                      Next in {pauseCountdown}s
+                      Submitting in {pauseCountdown}s
                     </span>
-                  ) : (
+                  ) : isUserSpeaking || liveTranscript.trim() ? (
                     <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[11px] font-medium text-emerald-500">
-                      No time limit while speaking
+                      Speaking freely (no limit)
                     </span>
-                  )}
+                  ) : timerActive ? (
+                    <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/25 font-mono text-[11px] font-medium text-cyan-400">
+                      Ready · 00:{String(timeLeft).padStart(2, '0')}
+                    </span>
+                  ) : null}
                 </div>
               )}
             </div>

@@ -277,12 +277,12 @@ export class LipSyncEngine {
       const hasDedicatedVisemes = dict['AA_VI_10_aa'] !== undefined;
 
       // ARKit & Rocketbox AK_* compatible morph targets
-      // When AA_VI_* visemes drive primary mouth shape, keep AK_25_JawOpen gentle so jaw does not over-open
-      const jawWeight = hasDedicatedVisemes ? this.cur.jawOpen * 0.22 : this.cur.jawOpen;
+      // Blend AA_VI_* visemes with supportive jaw & lip tension for crisp articulation
+      const jawWeight = hasDedicatedVisemes ? this.cur.jawOpen * 0.38 : this.cur.jawOpen;
       setMorph(dict, inf, ['jawOpen', 'JawOpen', 'AK_25_JawOpen'], jawWeight);
       setMorph(dict, inf, ['mouthClose', 'MouthClose', 'AK_27_MouthClose'], this.cur.mouthClose);
-      setMorph(dict, inf, ['mouthFunnel', 'MouthFunnel', 'AK_32_MouthFunnel'], hasDedicatedVisemes ? this.cur.mouthFunnel * 0.35 : this.cur.mouthFunnel);
-      setMorph(dict, inf, ['mouthPucker', 'MouthPucker', 'AK_38_MouthPucker'], hasDedicatedVisemes ? this.cur.mouthPucker * 0.35 : this.cur.mouthPucker);
+      setMorph(dict, inf, ['mouthFunnel', 'MouthFunnel', 'AK_32_MouthFunnel'], hasDedicatedVisemes ? this.cur.mouthFunnel * 0.55 : this.cur.mouthFunnel);
+      setMorph(dict, inf, ['mouthPucker', 'MouthPucker', 'AK_38_MouthPucker'], hasDedicatedVisemes ? this.cur.mouthPucker * 0.55 : this.cur.mouthPucker);
       setMorph(dict, inf, ['mouthSmileLeft', 'MouthSmileLeft', 'mouthSmile', 'MouthSmile', 'AK_44_MouthSmileLeft'], this.cur.mouthSmile);
       setMorph(dict, inf, ['mouthSmileRight', 'MouthSmileRight', 'AK_45_MouthSmileRight'], this.cur.mouthSmile);
       setMorph(dict, inf, ['mouthPressLeft', 'MouthPressLeft', 'mouthPress', 'MouthPress', 'AK_36_MouthPressLeft'], this.cur.mouthPress);
@@ -298,14 +298,14 @@ export class LipSyncEngine {
         const rbKey = visemeToRocketbox[k];
         const ampScale = this.active
           ? k === 'sil'
-            ? 0.2
-            : Math.min(0.92, Math.max(0.42, 0.38 + this.cur.jawOpen * 0.68))
+            ? 0.12
+            : Math.min(1.0, Math.max(0.58, 0.55 + this.cur.jawOpen * 0.55))
           : 0;
 
         for (const key of [oculusKey, rbKey]) {
           if (dict[key] !== undefined) {
             const targetVal = codeStr === k ? ampScale : 0;
-            inf[dict[key]] += (targetVal - inf[dict[key]]) * 0.42;
+            inf[dict[key]] += (targetVal - inf[dict[key]]) * 0.58;
           }
         }
       }

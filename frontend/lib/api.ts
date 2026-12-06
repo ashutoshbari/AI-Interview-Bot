@@ -403,7 +403,7 @@ export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptio
             activeAudio.onended = finish;
             activeAudio.onerror = () => {
                 cleanup();
-                if (!stopped) speakWithBrowserSpeech(text, speechSessionId, onEnd, onAutoplayBlocked, onVisemeFrame);
+                if (!stopped) speakWithBrowserSpeech(text, speechSessionId, onEnd, onAutoplayBlocked, onVisemeFrame, onPlaybackStarted, onSpeechEngineBind);
             };
 
             await activeAudio.play();
@@ -416,10 +416,9 @@ export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptio
             cleanup();
             if (err?.name === 'NotAllowedError') {
                 onAutoplayBlocked?.();
-                if (!stopped && onEnd) onEnd();
                 return;
             }
-            if (!stopped) speakWithBrowserSpeech(text, speechSessionId, onEnd, onAutoplayBlocked, onVisemeFrame);
+            if (!stopped) speakWithBrowserSpeech(text, speechSessionId, onEnd, onAutoplayBlocked, onVisemeFrame, onPlaybackStarted, onSpeechEngineBind);
         }
     })();
 
@@ -435,12 +434,47 @@ export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptio
     };
 }
 
+function textToApproxVisemes(text: string): { visemes: VisemeEvent[]; durationMs: number } {
+    const words = text.split(/\s+/).filter(Boolean);
+    const charToVis = (ch: string): string => {
+        if ('pbm'.includes(ch)) return 'PP';
+        if ('fv'.includes(ch)) return 'FF';
+        if ('tdl'.includes(ch)) return 'DD';
+        if ('kgc'.includes(ch)) return 'kk';
+        if ('j'.includes(ch)) return 'CH';
+        if ('sz'.includes(ch)) return 'SS';
+        if ('n'.includes(ch)) return 'nn';
+        if ('r'.includes(ch)) return 'RR';
+        if ('o'.includes(ch)) return 'oh';
+        if ('uw'.includes(ch)) return 'ou';
+        if ('e'.includes(ch)) return 'E';
+        if ('iy'.includes(ch)) return 'ih';
+        return 'aa';
+    };
+    const visemes: VisemeEvent[] = [];
+    let t = 0;
+    for (const w of words) {
+        const clean = w.toLowerCase().replace(/[^a-z]/g, '') || 'a';
+        const step = Math.max(70, Math.min(130, Math.round(320 / Math.max(1, Math.min(4, clean.length)))));
+        const chars = clean.slice(0, 4).split('');
+        for (const c of chars) {
+            visemes.push({ viseme: charToVis(c), time_ms: t, duration_ms: step, word: w });
+            t += step;
+        }
+        visemes.push({ viseme: 'sil', time_ms: t, duration_ms: 55, word: w });
+        t += 55;
+    }
+    return { visemes, durationMs: Math.max(1200, t) };
+}
+
 function speakWithBrowserSpeech(
     text: string,
     speechSessionId: string,
     onEnd?: () => void,
     onBlocked?: () => void,
-    onVisemeFrame?: (frame: AvatarVisemeFrame) => void
+    onVisemeFrame?: (frame: AvatarVisemeFrame) => void,
+    onPlaybackStarted?: () => void,
+    onSpeechEngineBind?: (payload: TTSVisemePayload, audio: HTMLAudioElement, envelope: Float32Array | null) => void
 ): void {
     if (typeof window === 'undefined' || !window.speechSynthesis) {
         onVisemeFrame?.({ ...NEUTRAL_FRAME, speechSessionId });
@@ -450,18 +484,19 @@ function speakWithBrowserSpeech(
     try {
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.pitch = 1.05;
-        utterance.rate = 0.94;
+        utterance.lang = 'en-IN';
+        utterance.pitch = 1.04;
+        utterance.rate = 0.96;
         const voices = window.speechSynthesis.getVoices();
         const naturalVoice =
+            voices.find((v) => /neerja|heera|veena|raveena|priya|aditi/i.test(v.name)) ||
+            voices.find((v) => v.lang === 'en-IN' && !/rishi|prabhat|male/i.test(v.name)) ||
             voices.find((v) =>
-                v.name.includes('Samantha') ||
-                v.name.includes('Karen') ||
-                v.name.includes('Victoria') ||
-                v.name.includes('Zira') ||
-                v.name.includes('Google US English') ||
                 v.name.includes('Aria') ||
-                v.lang === 'en-GB'
+                v.name.includes('Jenny') ||
+                v.name.includes('Samantha') ||
+                v.name.includes('Google US English') ||
+                v.name.includes('Zira')
             ) ||
             voices.find((v) => v.lang.startsWith('en')) ||
             voices[0];
@@ -472,7 +507,8 @@ function speakWithBrowserSpeech(
         let rafId: number | null = null;
         const startTime = performance.now();
         const words = text.split(/\s+/).filter(Boolean);
-        const estDurationMs = Math.max(1200, (words.length / 2.5) * 1000);
+        const approx = textToApproxVisemes(text);
+        const estDurationMs = approx.durationMs;
         const visemeCycle = ['aa', 'DD', 'E', 'PP', 'oh', 'SS', 'ih', 'nn'];
 
         const pump = () => {
@@ -501,6 +537,20 @@ function speakWithBrowserSpeech(
         };
         utterance.onstart = () => {
             started = true;
+            onPlaybackStarted?.();
+            onSpeechEngineBind?.(
+                {
+                    speech_session_id: speechSessionId,
+                    text,
+                    audio_base64: '',
+                    mime_type: 'audio/mpeg',
+                    duration_ms: approx.durationMs,
+                    tts_latency_ms: 0,
+                    visemes: approx.visemes,
+                },
+                null as any,
+                null
+            );
             if (onVisemeFrame) rafId = requestAnimationFrame(pump);
         };
         utterance.onend = done;

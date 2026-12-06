@@ -15,8 +15,9 @@ export interface VoiceSessionController {
 }
 
 const POST_SPEECH_PAUSE_SECONDS = 15;
-const VOICE_LEVEL_THRESHOLD = 0.045;
-const PAUSE_GRACE_MS = 1200;
+const VOICE_LEVEL_THRESHOLD = 0.055;
+const PAUSE_GRACE_MS = 1400;
+const SUSTAINED_VOICE_FRAMES = 5; // ~300ms continuous voice to avoid background click triggers
 
 /**
  * Start a resilient voice capture session combining:
@@ -46,6 +47,7 @@ export async function startVoiceSession(
     let latestTranscript = '';
     let accumulatedFinal = '';
     let hasSpoken = false;
+    let sustainedFrames = 0;
     let lastVoiceAt = 0;
     let lastCountdownSent: number | null = null;
     let recognition: any = null;
@@ -93,19 +95,26 @@ export async function startVoiceSession(
                 callbacks.onAudioLevel?.(level, speakingNow);
 
                 if (speakingNow) {
-                    markSpeechActivity();
-                } else if (hasSpoken && lastVoiceAt > 0) {
-                    const silentMs = Date.now() - lastVoiceAt;
-                    if (silentMs >= PAUSE_GRACE_MS) {
-                        const elapsedPauseSec = Math.floor((silentMs - PAUSE_GRACE_MS) / 1000);
-                        const remaining = Math.max(0, POST_SPEECH_PAUSE_SECONDS - elapsedPauseSec);
-                        if (remaining !== lastCountdownSent) {
-                            lastCountdownSent = remaining;
-                            callbacks.onPauseCountdown?.(remaining);
-                        }
-                        if (remaining <= 0 && !autoSilenceFired && callbacks.onAutoSilence) {
-                            autoSilenceFired = true;
-                            callbacks.onAutoSilence(latestTranscript.trim());
+                    sustainedFrames++;
+                    if (hasSpoken || latestTranscript.trim().length > 0 || sustainedFrames >= SUSTAINED_VOICE_FRAMES) {
+                        markSpeechActivity();
+                    }
+                } else {
+                    sustainedFrames = 0;
+                    if (hasSpoken && lastVoiceAt > 0) {
+                        const silentMs = Date.now() - lastVoiceAt;
+                        if (silentMs >= PAUSE_GRACE_MS) {
+                            const elapsedPauseSec = Math.floor((silentMs - PAUSE_GRACE_MS) / 1000);
+                            const remaining = Math.max(0, POST_SPEECH_PAUSE_SECONDS - elapsedPauseSec);
+                            if (remaining !== lastCountdownSent) {
+                                lastCountdownSent = remaining;
+                                callbacks.onPauseCountdown?.(remaining);
+                            }
+                            const canFinalize = latestTranscript.trim().length > 0 || !recognition;
+                            if (remaining <= 0 && !autoSilenceFired && canFinalize && callbacks.onAutoSilence) {
+                                autoSilenceFired = true;
+                                callbacks.onAutoSilence(latestTranscript.trim());
+                            }
                         }
                     }
                 }

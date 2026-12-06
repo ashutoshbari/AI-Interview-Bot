@@ -91,126 +91,135 @@ export function createStudioEnvironment(
     };
 
     // Lights
-    const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x1e293b, initialDark ? 0.95 : 1.25);
-    const keyLight = new THREE.DirectionalLight(0xfff7ed, initialDark ? 1.45 : 1.75);
-    keyLight.position.set(1.4, 2.1, 2.4);
+    const hemiLight = new THREE.HemisphereLight(0xf1f5f9, 0x1e293b, initialDark ? 1.05 : 1.35);
+    const keyLight = new THREE.DirectionalLight(0xfff6ec, initialDark ? 1.5 : 1.75);
+    keyLight.position.set(1.25, 1.9, 2.5);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, initialDark ? 0.65 : 0.95);
-    fillLight.position.set(-1.7, 1.0, 2.0);
+    const fillLight = new THREE.DirectionalLight(0xe0f2fe, initialDark ? 0.78 : 1.0);
+    fillLight.position.set(-1.6, 0.9, 2.2);
 
-    const rimLight = new THREE.DirectionalLight(initialDark ? 0x38bdf8 : 0x818cf8, initialDark ? 1.15 : 0.65);
-    rimLight.position.set(-1.1, 1.5, -1.5);
+    const rimLight = new THREE.DirectionalLight(initialDark ? 0x38bdf8 : 0x93c5fd, initialDark ? 0.95 : 0.6);
+    rimLight.position.set(-1.0, 1.6, -1.4);
 
-    group.add(hemiLight, keyLight, fillLight, rimLight);
+    // Subtle front eye-catchlight so irises never appear flat or lifeless
+    const eyeCatchLight = new THREE.PointLight(0xffffff, 0.28, 3.0);
+    eyeCatchLight.position.set(0.24, 0.26, 0.92);
 
-    // Back wall
+    group.add(hemiLight, keyLight, fillLight, rimLight, eyeCatchLight);
+
+    // Full architectural back wall with natural depth (no rectangular card behind head)
     const wallMat = trackMat(
         new THREE.MeshStandardMaterial({
-            color: initialDark ? 0x0d152a : 0xeaf0fa,
-            roughness: 0.9,
-            metalness: 0.05,
+            color: initialDark ? 0x10182b : 0xeef3fa,
+            roughness: 0.92,
+            metalness: 0.03,
         })
     );
-    const backWall = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(7.2, 4.4)), wallMat);
-    backWall.position.set(0, 0.35, -1.35);
+    const backWall = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(8.5, 5.2)), wallMat);
+    backWall.position.set(0, 0.2, -1.65);
+    backWall.receiveShadow = true;
     group.add(backWall);
 
-    // Architectural wood slat accent strip on left
+    // Architectural warm acoustic wood slats visible on the left side of the room
     const slatMat = trackMat(
         new THREE.MeshStandardMaterial({
-            color: initialDark ? 0x2a1f1c : 0x9a7356,
-            roughness: 0.72,
-            metalness: 0.08,
+            color: initialDark ? 0x3b2820 : 0xa57c5b,
+            roughness: 0.74,
+            metalness: 0.06,
         })
     );
-    const slatGeo = trackGeo(new THREE.BoxGeometry(0.055, 2.8, 0.04));
-    for (let i = 0; i < 8; i++) {
+    const slatGeo = trackGeo(new THREE.BoxGeometry(0.042, 2.8, 0.04));
+    for (let i = 0; i < 7; i++) {
         const slat = new THREE.Mesh(slatGeo, slatMat);
-        slat.position.set(-1.85 + i * 0.11, 0.25, -1.31);
+        slat.position.set(-0.98 + i * 0.085, 0.15, -1.58);
         group.add(slat);
     }
 
-    // Subtle glowing glass panel on right
+    // Subtle frosted architectural alcove panel framed cleanly on the right
     const panelMat = trackMat(
         new THREE.MeshStandardMaterial({
-            color: initialDark ? 0x13203d : 0xf8fafc,
-            roughness: 0.32,
-            metalness: 0.15,
+            color: initialDark ? 0x16223d : 0xf8fafc,
+            roughness: 0.45,
+            metalness: 0.08,
         })
     );
-    const glassPanel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.7, 1.5, 0.03)), panelMat);
-    glassPanel.position.set(0.95, 0.35, -1.28);
+    const glassPanel = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.15, 1.6, 0.025)), panelMat);
+    glassPanel.position.set(0.72, 0.15, -1.59);
+    glassPanel.receiveShadow = true;
     group.add(glassPanel);
 
-    // 3D Corporate ASHVANCE TECH plaque behind Ananya's left side
+    // Unclipped 3D ASHVANCE TECH plaque framed inside upper-right wall alcove
     let plaqueTex = createAshvanceWallPlaqueTexture(initialDark);
     const plaqueMat = trackMat(
         new THREE.MeshStandardMaterial({
             map: plaqueTex,
             roughness: 0.35,
-            metalness: 0.12,
+            metalness: 0.1,
         })
     );
-    const plaqueMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.18, 0.39)), plaqueMat);
-    plaqueMesh.position.set(0.86, 0.34, -1.255);
-    plaqueMesh.rotation.y = -0.06;
+    const plaqueMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.64, 0.215)), plaqueMat);
+    plaqueMesh.position.set(0.47, 0.22, -1.555);
+    plaqueMesh.rotation.y = -0.04;
     group.add(plaqueMesh);
 
-    // Executive desk in foreground
+    // Executive studio desk surface below forearms
     const deskMat = trackMat(
         new THREE.MeshStandardMaterial({
-            color: initialDark ? 0x151e34 : 0xd8c6b0,
-            roughness: 0.55,
-            metalness: 0.12,
+            color: initialDark ? 0x162038 : 0xdccbb6,
+            roughness: 0.56,
+            metalness: 0.08,
         })
     );
-    const desk = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.2, 0.08, 0.95)), deskMat);
-    desk.position.set(0, -0.58, 0.12);
+    const desk = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(3.4, 0.06, 0.95)), deskMat);
+    desk.position.set(0, -0.51, 0.14);
+    desk.receiveShadow = true;
     group.add(desk);
 
-    // Executive chair back behind interviewer
+    // Low lumbar chair back positioned strictly below shoulder line (never behind head)
     const chairMat = trackMat(
         new THREE.MeshStandardMaterial({
-            color: initialDark ? 0x0f172a : 0x1e293b,
-            roughness: 0.65,
-            metalness: 0.2,
+            color: initialDark ? 0x131d33 : 0x2b3952,
+            roughness: 0.7,
+            metalness: 0.15,
         })
     );
-    const chairBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.56, 0.72, 0.08)), chairMat);
-    chairBack.position.set(0, -0.14, -0.24);
+    const chairBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 0.3, 0.06)), chairMat);
+    chairBack.position.set(0, -0.43, -0.22);
     group.add(chairBack);
 
-    // Potted office plant bokeh accent on far left
-    const potMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 }));
-    const leafMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1f5f3e, roughness: 0.65 }));
-    const pot = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.085, 0.2, 16)), potMat);
-    pot.position.set(-1.12, -0.45, -0.78);
+    // Subtle background botanical accent tucked softly in far left studio corner
+    const potMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x283244, roughness: 0.85 }));
+    const leafMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1c4532, roughness: 0.78 }));
+    const pot = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.085, 0.068, 0.16, 16)), potMat);
+    pot.position.set(-1.12, -0.44, -1.42);
     group.add(pot);
-    for (let i = 0; i < 6; i++) {
-        const leaf = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.06, 0.28, 7)), leafMat);
-        const angle = (i / 6) * Math.PI * 2;
-        leaf.position.set(-1.12 + Math.cos(angle) * 0.06, -0.26, -0.78 + Math.sin(angle) * 0.06);
-        leaf.rotation.z = Math.cos(angle) * 0.45;
-        leaf.rotation.x = Math.sin(angle) * 0.45;
+    for (let i = 0; i < 7; i++) {
+        const leaf = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.068, 10, 10)), leafMat);
+        const angle = (i / 7) * Math.PI * 2;
+        leaf.scale.set(0.55, 1.85, 0.25);
+        leaf.position.set(-1.12 + Math.cos(angle) * 0.055, -0.27 + (i % 2) * 0.04, -1.42 + Math.sin(angle) * 0.055);
+        leaf.rotation.z = Math.cos(angle) * 0.38;
+        leaf.rotation.x = Math.sin(angle) * 0.38;
         group.add(leaf);
     }
 
     scene.add(group);
 
     const updateTheme = (isDark: boolean) => {
-        scene.background = new THREE.Color(isDark ? 0x090e1d : 0xe8eff9);
-        scene.fog = new THREE.Fog(isDark ? 0x090e1d : 0xe8eff9, 2.2, 5.2);
+        scene.background = new THREE.Color(isDark ? 0x0b1224 : 0xe9f0fa);
+        scene.fog = new THREE.Fog(isDark ? 0x0b1224 : 0xe9f0fa, 2.5, 5.8);
 
-        hemiLight.intensity = isDark ? 0.95 : 1.25;
-        keyLight.intensity = isDark ? 1.45 : 1.75;
-        fillLight.intensity = isDark ? 0.65 : 0.95;
-        rimLight.color.setHex(isDark ? 0x38bdf8 : 0x818cf8);
-        rimLight.intensity = isDark ? 1.15 : 0.65;
+        hemiLight.intensity = isDark ? 1.05 : 1.35;
+        keyLight.intensity = isDark ? 1.5 : 1.75;
+        fillLight.intensity = isDark ? 0.78 : 1.0;
+        rimLight.color.setHex(isDark ? 0x38bdf8 : 0x93c5fd);
+        rimLight.intensity = isDark ? 0.95 : 0.6;
 
-        wallMat.color.setHex(isDark ? 0x0d152a : 0xeaf0fa);
-        slatMat.color.setHex(isDark ? 0x2a1f1c : 0x9a7356);
-        panelMat.color.setHex(isDark ? 0x13203d : 0xf8fafc);
-        deskMat.color.setHex(isDark ? 0x151e34 : 0xd8c6b0);
+        wallMat.color.setHex(isDark ? 0x10182b : 0xeef3fa);
+        slatMat.color.setHex(isDark ? 0x3b2820 : 0xa57c5b);
+        panelMat.color.setHex(isDark ? 0x16223d : 0xf8fafc);
+        deskMat.color.setHex(isDark ? 0x162038 : 0xdccbb6);
+        chairMat.color.setHex(isDark ? 0x131d33 : 0x2b3952);
 
         plaqueTex.dispose();
         plaqueTex = createAshvanceWallPlaqueTexture(isDark);
