@@ -191,6 +191,8 @@ export interface TTSOptions {
     onAutoplayBlocked?: () => void;
     onVisemeFrame?: (frame: AvatarVisemeFrame) => void;
     onLatencyMeasured?: (metrics: { ttsLatencyMs: number; speechSessionId: string }) => void;
+    onSpeechEngineBind?: (payload: TTSVisemePayload, audio: HTMLAudioElement, envelope: Float32Array | null) => void;
+    onSpeechEngineStop?: () => void;
 }
 
 const VISEME_TARGETS: Record<string, { jawOpen: number; lipWidth: number; lipRound: number; lipPress: number; teethVisible: number }> = {
@@ -271,7 +273,7 @@ async function extractRmsEnvelope(arrayBuffer: ArrayBuffer): Promise<Float32Arra
  */
 export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptions): TTSPlaybackController {
     const opts: TTSOptions = typeof onEndOrOpts === 'function' ? { onEnd: onEndOrOpts } : (onEndOrOpts || {});
-    const { preloaded, onPlaybackStarted, onEnd, onAutoplayBlocked, onVisemeFrame, onLatencyMeasured } = opts;
+    const { preloaded, onPlaybackStarted, onEnd, onAutoplayBlocked, onVisemeFrame, onLatencyMeasured, onSpeechEngineBind, onSpeechEngineStop } = opts;
 
     const speechSessionId =
         preloaded?.speech_session_id ||
@@ -300,6 +302,7 @@ export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptio
             objectUrl = null;
         }
         onVisemeFrame?.({ ...NEUTRAL_FRAME, speechSessionId });
+        onSpeechEngineStop?.();
     };
 
     const finish = () => {
@@ -404,6 +407,7 @@ export function speakWithTTS(text: string, onEndOrOpts?: (() => void) | TTSOptio
             };
 
             await activeAudio.play();
+            onSpeechEngineBind?.(data, activeAudio, envelope);
             onPlaybackStarted?.();
             if (!stopped && onVisemeFrame) {
                 rafId = requestAnimationFrame(tickVisemes);

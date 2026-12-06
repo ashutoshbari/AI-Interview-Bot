@@ -15,6 +15,8 @@ import {
   Question,
 } from '@/lib/api';
 import { startVoiceSession, VoiceSessionController } from '@/lib/voice';
+import { LipSyncEngine } from '@/lib/LipSyncEngine';
+import { AvatarAnimationController } from '@/lib/AvatarAnimationController';
 import FemaleInterviewerAvatar, { AvatarAIState } from '@/components/FemaleInterviewerAvatar';
 import LoadingState from '@/components/LoadingState';
 
@@ -79,6 +81,7 @@ function InterviewContent() {
   const [isUserSpeaking, setIsUserSpeaking] = useState(false);
   const [pauseCountdown, setPauseCountdown] = useState<number | null>(null);
   const [visemeFrame, setVisemeFrame] = useState<AvatarVisemeFrame | null>(null);
+  const [avatarStatusDetail, setAvatarStatusDetail] = useState('');
   const [isPaused, setIsPaused] = useState(false);
 
   // ── UI Modal & Flow State ────────────────────────────────────────────────────
@@ -104,6 +107,12 @@ function InterviewContent() {
   const currentQuestionRef = useRef<Question | null>(null);
   const orbAnimRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const speechPlaybackRef = useRef<ReturnType<typeof speakWithTTS> | null>(null);
+  const lipSyncEngineRef = useRef<LipSyncEngine | null>(null);
+  if (!lipSyncEngineRef.current) lipSyncEngineRef.current = new LipSyncEngine();
+  const avatarAnimRef = useRef<AvatarAnimationController | null>(null);
+  if (!avatarAnimRef.current) avatarAnimRef.current = new AvatarAnimationController();
+  const currentStageRef = useRef(currentStage);
+  currentStageRef.current = currentStage;
   const isVoiceModeRef = useRef(isVoiceMode);
   isVoiceModeRef.current = isVoiceMode;
 
@@ -141,17 +150,37 @@ function InterviewContent() {
       }
 
       setAiState(preloaded?.audio_base64 ? 'speaking' : 'preparing');
+      if (!preloaded?.audio_base64) {
+        setAvatarStatusDetail('Ananya is preparing the next question...');
+      } else {
+        setAvatarStatusDetail('');
+      }
       setAutoplayBlocked(false);
       speechPlaybackRef.current = speakWithTTS(text, {
         preloaded,
+        onSpeechEngineBind: (payload, audio, envelope) => {
+          lipSyncEngineRef.current?.loadSpeech(payload);
+          lipSyncEngineRef.current?.synchronizeAudio(audio, envelope);
+          const stageNow = currentStageRef.current;
+          avatarAnimRef.current?.triggerTransient(
+            stageNow === 'greeting' ? 'GREETING' : stageNow === 'closing' ? 'CLOSING' : 'EXPLAINING',
+            2200
+          );
+        },
+        onSpeechEngineStop: () => {
+          lipSyncEngineRef.current?.stopLipSync();
+        },
         onPlaybackStarted: () => {
+          setAvatarStatusDetail('');
           setAiState('speaking');
         },
         onVisemeFrame: (frame) => {
           setVisemeFrame(frame);
         },
         onEnd: () => {
+          lipSyncEngineRef.current?.stopLipSync();
           setVisemeFrame(null);
+          setAvatarStatusDetail('');
           setAiState('idle');
           if (onEnd) onEnd();
         },
@@ -170,7 +199,9 @@ function InterviewContent() {
   const stopSpeaking = useCallback(() => {
     speechPlaybackRef.current?.stop();
     speechPlaybackRef.current = null;
+    lipSyncEngineRef.current?.stopLipSync();
     setVisemeFrame(null);
+    setAvatarStatusDetail('');
     setAiState('idle');
   }, []);
 
@@ -369,6 +400,7 @@ function InterviewContent() {
       stopListening();
       setTimerActive(false);
       setAiState('evaluating');
+      setAvatarStatusDetail('Ananya is reviewing your answer...');
       setError('');
 
       try {
@@ -380,10 +412,13 @@ function InterviewContent() {
         );
 
         setAiState('thinking');
+        setAvatarStatusDetail('Ananya is preparing the next question...');
 
         if (result.interview_complete || !result.next_question) {
           setIsComplete(true);
           setAiState('completed');
+          setAvatarStatusDetail('');
+          avatarAnimRef.current?.triggerTransient('CLOSING', 4000);
           setCompletedStages(STAGE_ORDER);
           speak(
             "Thank you for completing your interview with ASHVANCE TECH. I will now generate your comprehensive scorecard and assessment report.",
@@ -686,13 +721,16 @@ function InterviewContent() {
             </div>
           )}
 
-          {/* Female AI Interviewer Avatar (Lip-Synced) */}
+          {/* 3D Female AI Interviewer Avatar (Three.js WebGL + Synchronized Lip-Sync) */}
           <FemaleInterviewerAvatar
             aiState={aiState}
             visemeFrame={visemeFrame}
             stage={currentStage}
             userAudioLevel={audioLevel}
             isUserSpeaking={isUserSpeaking}
+            statusDetail={avatarStatusDetail}
+            lipSyncEngine={lipSyncEngineRef.current}
+            animationController={avatarAnimRef.current}
           />
 
           {/* Question Text Box */}

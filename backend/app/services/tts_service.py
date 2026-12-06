@@ -200,6 +200,37 @@ def build_viseme_timeline_from_words(
     return timeline
 
 
+_PRONUNCIATION_DICT = [
+    (r"\bASHVANCE TECH\b", "Ashvance Tech"),
+    (r"\bASHVANCE\b", "Ashvance"),
+    (r"\bYOLOv8\b", "Yolo v 8"),
+    (r"\bYOLOv5\b", "Yolo v 5"),
+    (r"\bFastAPI\b", "Fast A P I"),
+    (r"\bPostgreSQL\b", "Postgres Q L"),
+    (r"\bSQLite\b", "S Q Lite"),
+    (r"\bSQL\b", "S Q L"),
+    (r"\bCI/CD\b", "C I C D"),
+    (r"\bgRPC\b", "g R P C"),
+    (r"\bJWT\b", "J W T"),
+    (r"\bOAuth\b", "O Auth"),
+    (r"\bAPI\b", "A P I"),
+    (r"\bREST\b", "Rest"),
+    (r"\bLLM\b", "L L M"),
+    (r"\bSTT\b", "speech to text"),
+    (r"\bTTS\b", "text to speech"),
+    (r"\bNLP\b", "N L P"),
+    (r"\bGPU\b", "G P U"),
+]
+
+
+def _prepare_spoken_text(text: str) -> str:
+    """Normalize technical terms and acronyms for natural Indian English neural speech."""
+    spoken = text.strip()
+    for pattern, repl in _PRONUNCIATION_DICT:
+        spoken = re.sub(pattern, repl, spoken)
+    return spoken
+
+
 async def _edge_tts_synthesize(text: str) -> tuple[bytes, List[Dict[str, Any]]]:
     """
     Synthesize natural Indian English female neural speech via edge-tts
@@ -209,7 +240,8 @@ async def _edge_tts_synthesize(text: str) -> tuple[bytes, List[Dict[str, Any]]]:
 
     voice = getattr(settings, "TTS_VOICE", "en-IN-NeerjaExpressiveNeural") or "en-IN-NeerjaExpressiveNeural"
     rate = getattr(settings, "TTS_RATE", "-4%") or "-4%"
-    comm = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
+    spoken_text = _prepare_spoken_text(text)
+    comm = edge_tts.Communicate(spoken_text, voice, rate=rate, boundary="WordBoundary")
 
     audio_buf = bytearray()
     word_boundaries: List[Dict[str, Any]] = []
