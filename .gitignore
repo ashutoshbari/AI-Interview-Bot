@@ -29,6 +29,7 @@ node_modules/
 out/
 .vercel/
 frontend/.env.local
+frontend/public/vad/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

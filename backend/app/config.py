@@ -68,6 +68,15 @@ class Settings(BaseSettings):
     TTS_VOICE: str = "en-IN-NeerjaExpressiveNeural"  # Natural Indian English female neural voice
     TTS_RATE: str = "-4%"                            # Calm, conversational interview pace
 
+    # ── LiveAvatar WebRTC & Deepgram STT ───────────────────────────────────────
+    LIVEAVATAR_API_KEY: str = ""
+    LIVEAVATAR_AVATAR_ID: str = ""
+    LIVEAVATAR_VOICE_ID: str = ""
+    LIVEAVATAR_CONTEXT_ID: str = ""
+    LIVEAVATAR_API_URL: str = "https://api.liveavatar.com"
+    LIVEAVATAR_MODE: str = "FULL"
+    DEEPGRAM_API_KEY: str = ""
+
     # ── WebSocket ──────────────────────────────────────────────────────────────
     WS_HEARTBEAT_INTERVAL: int = 30  # seconds
 

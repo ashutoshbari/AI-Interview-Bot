@@ -4,27 +4,30 @@
     "private": true,
     "scripts": {
         "dev": "next dev",
+        "prepare-vad": "node -e \"const fs=require('fs'),p=require('path');const dst='public/vad';fs.mkdirSync(dst,{recursive:true});for(const f of ['vad.worklet.bundle.min.js','silero_vad_legacy.onnx','silero_vad_v5.onnx']){fs.copyFileSync(p.join('node_modules/@ricky0123/vad-web/dist',f),p.join(dst,f));}const ortDir='node_modules/onnxruntime-web/dist';for(const f of fs.readdirSync(ortDir)){if(f.startsWith('ort-wasm-simd-threaded')){fs.copyFileSync(p.join(ortDir,f),p.join(dst,f));}}\"",
+        "postinstall": "npm run prepare-vad",
+        "prebuild": "npm run prepare-vad",
         "build": "next build",
         "start": "next start",
         "lint": "next lint"
     },
     "dependencies": {
-        "@pixiv/three-vrm": "^3.6.1",
+        "@heygen/liveavatar-web-sdk": "^0.0.20",
+        "@ricky0123/vad-react": "^0.0.37",
         "axios": "^1.7.9",
         "framer-motion": "^11.15.0",
         "lucide-react": "^0.468.0",
         "next": "14.2.18",
+        "onnxruntime-web": "^1.31.1",
         "react": "^18",
         "react-circular-progressbar": "^2.1.0",
         "react-dom": "^18",
-        "react-hot-toast": "^2.4.1",
-        "three": "^0.187.0"
+        "react-hot-toast": "^2.4.1"
     },
     "devDependencies": {
         "@types/node": "^20",
         "@types/react": "^18",
         "@types/react-dom": "^18",
-        "@types/three": "^0.187.0",
         "autoprefixer": "^10.0.1",
         "eslint": "^8",
         "eslint-config-next": "14.2.18",

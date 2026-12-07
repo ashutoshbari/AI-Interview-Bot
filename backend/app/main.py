@@ -10,7 +10,7 @@ from pathlib import Path
 
 from app.config import settings
 from app.database import create_tables
-from app.routers import candidates, interviews, reports, admin
+from app.routers import candidates, interviews, reports, admin, avatar
 from app.services.health_check import health_checker
 
 logging.basicConfig(
@@ -90,6 +90,7 @@ app.include_router(candidates.router)
 app.include_router(interviews.router)
 app.include_router(reports.router)
 app.include_router(admin.router)
+app.include_router(avatar.router)
 
 
 # ── Health endpoints ──────────────────────────────────────────────────────────
@@ -109,6 +110,8 @@ async def api_health():
     email_ok = bool(settings.MAIL_USERNAME and "@" in settings.MAIL_USERNAME)
     sms_ok = bool(settings.TWILIO_ACCOUNT_SID and "your" not in settings.TWILIO_ACCOUNT_SID.lower())
     ai_ok = bool(settings.GEMINI_API_KEY and not settings.GEMINI_API_KEY.startswith("your_"))
+    liveavatar_ok = bool(settings.LIVEAVATAR_API_KEY and settings.LIVEAVATAR_AVATAR_ID)
+    deepgram_ok = bool(settings.DEEPGRAM_API_KEY)
     return {
         "status": "ok",
         "service": settings.PROJECT_NAME,
@@ -118,6 +121,8 @@ async def api_health():
         "ai": "ok" if ai_ok else "no_key",
         "email": "ok" if email_ok else "not_configured",
         "sms": "ok" if sms_ok else "not_configured",
+        "liveavatar": "ok" if liveavatar_ok else "not_configured",
+        "deepgram": "ok" if deepgram_ok else "not_configured",
         "timestamp": _dt.datetime.utcnow().isoformat(),
     }
 
