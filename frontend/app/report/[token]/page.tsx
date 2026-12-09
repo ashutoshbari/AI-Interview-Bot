@@ -247,14 +247,17 @@ export default function TokenReportPage() {
               <h1 className="text-2xl sm:text-3xl font-black text-[var(--text-primary)]">
                 Candidate Assessment Scorecard
               </h1>
-              <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed max-w-lg">
-                {recInfo.text}
+              <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed max-w-xl">
+                {report.summary || recInfo.text}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 pt-2">
               <button onClick={handleDownload} className="btn-primary text-xs px-5 py-3 rounded-xl font-bold shadow-lg flex items-center gap-2 touch-target">
                 <span>📥 Download PDF Report</span>
+              </button>
+              <button onClick={() => router.push('/dashboard')} className="btn-secondary text-xs px-5 py-3 rounded-xl font-bold touch-target">
+                <span>📊 View Dashboard</span>
               </button>
               <button onClick={() => router.push('/')} className="btn-secondary text-xs px-5 py-3 rounded-xl font-bold touch-target">
                 <span>Practice Another Interview</span>
@@ -272,7 +275,7 @@ export default function TokenReportPage() {
         <MetricCard score={comm} label="Communication" />
       </div>
 
-      {/* Strengths & Upskilling */}
+      {/* Strengths & Focus Areas */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         
         {/* Strengths */}
@@ -291,7 +294,29 @@ export default function TokenReportPage() {
           </div>
         </div>
 
-        {/* Growth Areas */}
+        {/* Weaknesses */}
+        <div className="glass-card p-5 border border-amber-500/20 space-y-3">
+          <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
+            <span>🎯</span>
+            <span>Focus Areas for Improvement</span>
+          </h3>
+          <div className="space-y-2">
+            {(report?.weaknesses && report.weaknesses.length > 0
+              ? report.weaknesses
+              : ['Continue deepening architectural trade-offs and edge-case testing.']
+            ).map((w, idx) => (
+              <div key={idx} className="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 text-xs text-[var(--text-primary)] flex items-start gap-2">
+                <span className="text-amber-500 font-bold">!</span>
+                <p>{formatItem(w)}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+      </div>
+
+      {/* Growth Roadmap & Coaching Tips */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <div className="glass-card p-5 border border-cyan-500/20 space-y-3">
           <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
             <span>📚</span>
@@ -304,9 +329,35 @@ export default function TokenReportPage() {
                 <p>{formatItem(item)}</p>
               </div>
             ))}
+            {(report?.upskilling_plan || []).map((item, idx) => (
+              <div key={`up-${idx}`} className="bg-[var(--surface-secondary)] border border-[var(--border)] rounded-xl p-3 text-xs text-[var(--text-primary)] flex items-start gap-2">
+                <span className="font-mono font-bold text-indigo-400">★</span>
+                <p>{formatItem(item)}</p>
+              </div>
+            ))}
           </div>
         </div>
 
+        <div className="glass-card p-5 border border-purple-500/20 space-y-3">
+          <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
+            <span>🎙️</span>
+            <span>Interview Coaching Tips</span>
+          </h3>
+          <div className="space-y-2">
+            {(report?.interview_coaching && report.interview_coaching.length > 0
+              ? report.interview_coaching
+              : [
+                  'Structure answers clearly with Context → Architecture → Trade-offs.',
+                  'Include measurable metrics when discussing past production systems.',
+                ]
+            ).map((tip, idx) => (
+              <div key={idx} className="bg-purple-500/10 border border-purple-500/20 rounded-xl p-3 text-xs text-[var(--text-primary)] flex items-start gap-2">
+                <span className="font-mono font-bold text-purple-400">0{idx + 1}</span>
+                <p>{tip}</p>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* Download Modal */}

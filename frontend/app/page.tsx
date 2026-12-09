@@ -485,6 +485,67 @@ export default function LandingAndRegistrationPage() {
 
       </div>
 
+      {/* ── PLATFORM CAPABILITIES & PIPELINE OVERVIEW ── */}
+      <section className="space-y-6 pt-4">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-[var(--secondary)]">
+              END-TO-END ASSESSMENT PIPELINE
+            </span>
+            <h2 className="text-2xl sm:text-3xl font-black text-[var(--text-primary)] tracking-tight mt-1">
+              Inside the ASHVANCE TECH AI Studio
+            </h2>
+          </div>
+          <span className="text-xs font-mono text-[var(--text-muted)]">
+            Powered by Gemini 2.5 • Neural Voice • Real-Time Lip-Sync
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[
+            {
+              step: '01',
+              title: 'Resume Intelligence',
+              desc: 'Extracts skills, experience, and flagship projects from PDF/DOCX resumes to personalize every question.',
+              accent: 'from-purple-500/20 to-indigo-500/10 border-purple-500/25',
+            },
+            {
+              step: '02',
+              title: '6-Digit OTP Security',
+              desc: 'Identity-verified candidate onboarding via automated Gmail SMTP OTP dispatch and tokenized deep links.',
+              accent: 'from-cyan-500/20 to-sky-500/10 border-cyan-500/25',
+            },
+            {
+              step: '03',
+              title: 'Talkative AI Interviewer',
+              desc: 'Ananya Sharma conducts a 7-stage voice & lip-sync interview with live side-by-side chat and smart pause.',
+              accent: 'from-emerald-500/20 to-teal-500/10 border-emerald-500/25',
+            },
+            {
+              step: '04',
+              title: 'Executive Scorecard & PDF',
+              desc: 'Instant weighted scoring across technical depth, clarity, problem solving, and downloadable PDF report.',
+              accent: 'from-amber-500/20 to-orange-500/10 border-amber-500/25',
+            },
+          ].map((card) => (
+            <div
+              key={card.step}
+              className={`glass-card p-5 border bg-gradient-to-br ${card.accent} space-y-2.5`}
+            >
+              <span className="text-xs font-mono font-black text-[var(--secondary)]">
+                STEP {card.step}
+              </span>
+              <h3 className="text-base font-bold text-[var(--text-primary)]">
+                {card.title}
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                {card.desc}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+
     </div>
   );
 }

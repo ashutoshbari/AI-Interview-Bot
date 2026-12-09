@@ -260,9 +260,31 @@ async def stream_ananya_tokens(
     genai.configure(api_key=settings.GEMINI_API_KEY)
     model = genai.GenerativeModel(model_name=settings.GEMINI_MODEL)
     prompt = f"{system_prompt}\n\nCANDIDATE JUST SAID:\n{user_message}\n\nAnanya Sharma:"
+    # Ensure Gemini 2.5 thinking models have plenty of token budget beyond internal thoughts
+    effective_max_tokens = max(max_tokens, 512)
 
     queue: asyncio.Queue[Tuple[str, Optional[object]]] = asyncio.Queue()
     loop = asyncio.get_running_loop()
+
+    def _extract_chunk_text(chunk) -> str:
+        """Safely extract text from Gemini stream chunks without raising ValueError on empty parts."""
+        candidates = getattr(chunk, "candidates", None) or []
+        if candidates:
+            content = getattr(candidates[0], "content", None)
+            parts = getattr(content, "parts", None) or []
+            texts: List[str] = []
+            for part in parts:
+                # Skip internal reasoning/thought parts if surfaced by newer Gemini models
+                if getattr(part, "thought", False):
+                    continue
+                t = getattr(part, "text", None)
+                if t:
+                    texts.append(t)
+            return "".join(texts)
+        try:
+            return chunk.text or ""
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _run_gemini_stream():
         try:
@@ -270,12 +292,12 @@ async def stream_ananya_tokens(
                 prompt,
                 generation_config=genai.types.GenerationConfig(
                     temperature=temperature,
-                    max_output_tokens=max_tokens,
+                    max_output_tokens=effective_max_tokens,
                 ),
                 stream=True,
             )
             for chunk in response:
-                part_text = getattr(chunk, "text", None)
+                part_text = _extract_chunk_text(chunk)
                 if part_text:
                     loop.call_soon_threadsafe(queue.put_nowait, ("chunk", part_text))
             loop.call_soon_threadsafe(queue.put_nowait, ("done", None))

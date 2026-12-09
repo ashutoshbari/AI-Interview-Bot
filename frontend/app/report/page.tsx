@@ -329,15 +329,15 @@ function ReportContent() {
             {/* Title & Description */}
             <div className="space-y-2">
               <h1 className="text-3xl sm:text-4xl font-black text-[var(--text-primary)] tracking-tight">
-                Candidate Hiring Scorecard
+                Candidate Hiring Scorecard — {candidateName}
               </h1>
-              <p className="text-[var(--text-secondary)] text-sm sm:text-base leading-relaxed max-w-xl">
-                {recInfo.text}
+              <p className="text-[var(--text-secondary)] text-sm sm:text-base leading-relaxed max-w-2xl">
+                {report.summary || recInfo.text}
               </p>
             </div>
 
             {/* Action Buttons */}
-            <div className="flex flex-wrap items-center gap-4 pt-2">
+            <div className="flex flex-wrap items-center gap-3 pt-2">
               <button
                 onClick={handleDownloadReport}
                 className="btn-primary text-xs px-6 py-3.5 rounded-xl font-bold shadow-lg flex items-center gap-2"
@@ -346,8 +346,15 @@ function ReportContent() {
               </button>
 
               <button
+                onClick={() => router.push('/dashboard')}
+                className="btn-secondary text-xs px-5 py-3.5 rounded-xl font-bold flex items-center gap-2"
+              >
+                <span>📊 View Dashboard</span>
+              </button>
+
+              <button
                 onClick={() => router.push('/')}
-                className="btn-secondary text-xs px-6 py-3.5 rounded-xl font-bold flex items-center gap-2"
+                className="btn-secondary text-xs px-5 py-3.5 rounded-xl font-bold flex items-center gap-2"
               >
                 <span>🔄 Practice Again</span>
               </button>
@@ -387,11 +394,36 @@ function ReportContent() {
           </div>
         </div>
 
-        {/* Upskilling Card */}
+        {/* Weaknesses / Areas to Improve Card */}
+        <div className="glass-card p-6 border border-amber-500/20 space-y-4">
+          <h3 className="text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
+            <span>🎯</span>
+            <span>Focus Areas for Improvement</span>
+          </h3>
+          <div className="space-y-2.5">
+            {(report?.weaknesses && report.weaknesses.length > 0
+              ? report.weaknesses
+              : ['Continue deepening architectural trade-offs and edge-case analysis.']
+            ).map((item, idx) => (
+              <div
+                key={idx}
+                className="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3.5 text-xs text-[var(--text-primary)] flex items-start gap-2.5"
+              >
+                <span className="text-amber-500 font-bold">!</span>
+                <p className="leading-relaxed">{formatItem(item)}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+      </div>
+
+      {/* Action Plan, Learning Resources & Coaching Tips */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="glass-card p-6 border border-cyan-500/20 space-y-4">
           <h3 className="text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
             <span>📚</span>
-            <span>Targeted Growth &amp; Upskilling</span>
+            <span>Targeted Growth &amp; Learning Plan</span>
           </h3>
           <div className="space-y-2.5">
             {(report?.improvement_plan || []).map((item, idx) => (
@@ -403,9 +435,42 @@ function ReportContent() {
                 <p className="leading-relaxed">{formatItem(item)}</p>
               </div>
             ))}
+            {(report?.upskilling_plan || []).map((item, idx) => (
+              <div
+                key={`up-${idx}`}
+                className="bg-[var(--surface-secondary)] border border-[var(--border)] rounded-xl p-3.5 text-xs text-[var(--text-primary)] flex items-start gap-2.5"
+              >
+                <span className="font-mono font-bold text-indigo-400">★</span>
+                <p className="leading-relaxed">{formatItem(item)}</p>
+              </div>
+            ))}
           </div>
         </div>
 
+        <div className="glass-card p-6 border border-purple-500/20 space-y-4">
+          <h3 className="text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
+            <span>🎙️</span>
+            <span>Ananya&apos;s Interview Coaching Tips</span>
+          </h3>
+          <div className="space-y-2.5">
+            {(report?.interview_coaching && report.interview_coaching.length > 0
+              ? report.interview_coaching
+              : [
+                  'Structure technical answers with Context → Architecture → Trade-offs.',
+                  'Highlight measurable metrics (latency, throughput, cost) for past projects.',
+                  'Clarify constraints early before diving into implementation details.',
+                ]
+            ).map((tip, idx) => (
+              <div
+                key={idx}
+                className="bg-purple-500/10 border border-purple-500/20 rounded-xl p-3.5 text-xs text-[var(--text-primary)] flex items-start gap-2.5"
+              >
+                <span className="font-mono font-bold text-purple-400">0{idx + 1}</span>
+                <p className="leading-relaxed">{tip}</p>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
 
       {/* ── REPORT GENERATION PROGRESS MODAL ── */}

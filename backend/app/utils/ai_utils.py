@@ -267,7 +267,7 @@ class GeminiProvider:
                             response_mime_type="application/json",
                         ),
                     ),
-                    timeout=15.0,
+                    timeout=25.0,
                 )
                 text = response.text.strip()
                 if text.startswith("```"):
@@ -281,7 +281,7 @@ class GeminiProvider:
                 return {"data": _ResponseWrapper(parsed), "error": None}
 
             except Exception as e:
-                err_str = str(e)
+                err_str = str(e) or type(e).__name__
                 is_config = any(kw in err_str.lower() for kw in [
                     "api key not valid", "invalid", "permission denied",
                     "api_key_invalid", "unauthenticated"

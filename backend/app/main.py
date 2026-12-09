@@ -123,6 +123,7 @@ async def api_health():
         "sms": "ok" if sms_ok else "not_configured",
         "liveavatar": "ok" if liveavatar_ok else "not_configured",
         "deepgram": "ok" if deepgram_ok else "not_configured",
+        "studio_mode": "ok" if ai_ok else "no_key",
         "timestamp": _dt.datetime.utcnow().isoformat(),
     }
 

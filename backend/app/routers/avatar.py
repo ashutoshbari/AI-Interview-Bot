@@ -96,6 +96,83 @@ class ChatCompletionsRequest(BaseModel):
     clarification_only: bool = False
 
 
+def _build_capabilities() -> Dict[str, Any]:
+    liveavatar_ok = _is_configured(settings.LIVEAVATAR_API_KEY) and _is_configured(
+        settings.LIVEAVATAR_AVATAR_ID
+    )
+    deepgram_ok = _is_configured(settings.DEEPGRAM_API_KEY)
+    llm_ok = has_real_llm_key()
+    return {
+        "liveavatar_configured": liveavatar_ok,
+        "deepgram_configured": deepgram_ok,
+        "llm_configured": llm_ok,
+        "tts_configured": True,
+        "stt_fallback_configured": llm_ok,
+        "recommended_mode": "liveavatar" if (liveavatar_ok and deepgram_ok) else "studio",
+    }
+
+
+async def _load_candidate_bootstrap(db: AsyncSession, candidate: Candidate) -> Dict[str, Any]:
+    q_result = await db.execute(
+        select(Interview)
+        .where(Interview.candidate_id == candidate.id)
+        .order_by(Interview.question_order)
+    )
+    history = list(q_result.scalars().all())
+    unanswered = next((h for h in history if not h.answer), None)
+    answered_count = len([h for h in history if h.answer])
+    return {
+        "candidate_id": candidate.id,
+        "candidate_name": candidate.name,
+        "position": candidate.position or "Software Engineer",
+        "current_stage": candidate.current_stage or "greeting",
+        "answered_count": answered_count,
+        "max_questions": getattr(settings, "QUESTIONS_PER_INTERVIEW", 12),
+        "opening_question": unanswered.question if unanswered else None,
+        "question_order": unanswered.question_order if unanswered else None,
+        "is_completed": candidate.status == "COMPLETED",
+    }
+
+
+# ── 0. GET /api/avatar/capabilities & POST /api/avatar/bootstrap ─────────────
+
+
+@router.get("/avatar/capabilities")
+async def get_avatar_capabilities():
+    """Report which real-time media and LLM providers are configured on the backend."""
+    return _build_capabilities()
+
+
+@router.post("/avatar/bootstrap")
+async def bootstrap_studio_session(
+    payload: AvatarSessionRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Initialize an interactive Studio Mode interview session using the backend's
+    configured LLM + Edge Neural TTS + browser/Gemini STT without requiring HeyGen/Deepgram keys.
+    """
+    if not has_real_llm_key():
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "No LLM API key configured on the backend (set GEMINI_API_KEY or OPENAI_API_KEY).",
+                "configured": False,
+                "missing_keys": ["GEMINI_API_KEY"],
+            },
+        )
+
+    candidate = await _resolve_candidate(
+        db, candidate_id=payload.candidate_id, secure_token=payload.secure_token
+    )
+    info = await _load_candidate_bootstrap(db, candidate)
+    return {
+        "mode": "STUDIO",
+        "capabilities": _build_capabilities(),
+        **info,
+    }
+
+
 # ── 1. POST /api/avatar/session ──────────────────────────────────────────────
 
 
@@ -207,29 +284,13 @@ async def create_avatar_session(
             },
         )
 
-    # Read current interview history read-only so we know where the candidate stands
-    q_result = await db.execute(
-        select(Interview)
-        .where(Interview.candidate_id == candidate.id)
-        .order_by(Interview.question_order)
-    )
-    history = list(q_result.scalars().all())
-    unanswered = next((h for h in history if not h.answer), None)
-    answered_count = len([h for h in history if h.answer])
-
+    info = await _load_candidate_bootstrap(db, candidate)
     return {
         "session_id": session_id,
         "session_token": session_token,
         "mode": mode,
         "liveavatar_api_url": api_base,
-        "candidate_id": candidate.id,
-        "candidate_name": candidate.name,
-        "position": candidate.position or "Software Engineer",
-        "current_stage": candidate.current_stage or "greeting",
-        "answered_count": answered_count,
-        "max_questions": getattr(settings, "QUESTIONS_PER_INTERVIEW", 12),
-        "opening_question": unanswered.question if unanswered else None,
-        "question_order": unanswered.question_order if unanswered else None,
+        **info,
     }
 
 
@@ -427,6 +488,78 @@ async def interview_chat_completions(
     if target_record is None:
         target_record = next((h for h in history if not h.answer), None)
 
+    completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
+    created_ts = int(time.time())
+    model_name = payload.model or "ananya-sharma-interviewer"
+
+    # If the interview is already completed, return a clean closing notice without creating extra rows
+    if candidate.status == "COMPLETED":
+        closing_msg = (
+            f"Thank you, {candidate.name.split()[0]}. Your interview is already complete "
+            "and your ASHVANCE TECH scorecard is ready."
+        )
+        closing_meta = {
+            "candidate_id": candidate.id,
+            "answered_question_order": None,
+            "question_order": target_record.question_order if target_record else len(history),
+            "stage": "closing",
+            "clarification": False,
+            "is_interview_complete": True,
+            "spoken_text": closing_msg,
+            "evaluation": None,
+        }
+        if payload.stream:
+            async def _already_done_stream():
+                yield _sse_chunk(completion_id, model_name, created_ts, delta={"role": "assistant"})
+                yield _sse_chunk(completion_id, model_name, created_ts, delta={"content": closing_msg})
+                yield _sse_chunk(
+                    completion_id, model_name, created_ts, delta={}, finish_reason="stop", extra=closing_meta
+                )
+                yield "data: [DONE]\n\n"
+            return StreamingResponse(_already_done_stream(), media_type="text/event-stream")
+        return JSONResponse(
+            {
+                "id": completion_id,
+                "object": "chat.completion",
+                "created": created_ts,
+                "model": model_name,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": closing_msg}, "finish_reason": "stop"}],
+                "ashvance_meta": closing_meta,
+            }
+        )
+
+    # If resuming with an existing unanswered question and no user_text, replay it without generating a duplicate
+    if not user_text and target_record is not None and not target_record.answer:
+        existing_meta = {
+            "candidate_id": candidate.id,
+            "answered_question_order": None,
+            "question_order": target_record.question_order,
+            "stage": target_record.stage or candidate.current_stage or "greeting",
+            "clarification": False,
+            "is_interview_complete": False,
+            "spoken_text": target_record.question,
+            "evaluation": None,
+        }
+        if payload.stream:
+            async def _replay_stream():
+                yield _sse_chunk(completion_id, model_name, created_ts, delta={"role": "assistant"})
+                yield _sse_chunk(completion_id, model_name, created_ts, delta={"content": target_record.question})
+                yield _sse_chunk(
+                    completion_id, model_name, created_ts, delta={}, finish_reason="stop", extra=existing_meta
+                )
+                yield "data: [DONE]\n\n"
+            return StreamingResponse(_replay_stream(), media_type="text/event-stream")
+        return JSONResponse(
+            {
+                "id": completion_id,
+                "object": "chat.completion",
+                "created": created_ts,
+                "model": model_name,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": target_record.question}, "finish_reason": "stop"}],
+                "ashvance_meta": existing_meta,
+            }
+        )
+
     is_opening_turn = not history and not user_text
     clarification_mode = bool(
         (payload.clarification_only or is_clarification_request(user_text))
@@ -503,9 +636,6 @@ async def interview_chat_completions(
             evaluate_answer(target_record.question, user_text)
         )
 
-    completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
-    created_ts = int(time.time())
-    model_name = payload.model or "ananya-sharma-interviewer"
     candidate_id = candidate.id
     target_order = target_record.question_order if target_record else None
 
@@ -565,6 +695,13 @@ async def interview_chat_completions(
                 if is_closing:
                     cand_row.status = "COMPLETED"
                     cand_row.interview_end_time = datetime.now(timezone.utc)
+                    answered_rows = [r for r in hist_rows if r.answer]
+                    if answered_rows:
+                        avg_t = sum((r.technical_score or 5.0) for r in answered_rows) / len(answered_rows)
+                        avg_c = sum((r.clarity_score or 5.0) for r in answered_rows) / len(answered_rows)
+                        avg_d = sum((r.depth_score or 5.0) for r in answered_rows) / len(answered_rows)
+                        avg_m = sum((r.communication_score or 5.0) for r in answered_rows) / len(answered_rows)
+                        cand_row.total_score = round((avg_t * 0.35 + avg_c * 0.25 + avg_d * 0.25 + avg_m * 0.15) * 10, 1)
                 else:
                     if cand_row.status in (None, "NOT_STARTED"):
                         cand_row.status = "IN_PROGRESS"

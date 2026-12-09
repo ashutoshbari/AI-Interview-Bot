@@ -149,6 +149,46 @@ export async function transcribeAudio(audioBlob: Blob): Promise<TranscriptionRes
     return response.data;
 }
 
+export interface AvatarCapabilitiesResponse {
+    liveavatar_configured: boolean;
+    deepgram_configured: boolean;
+    llm_configured: boolean;
+    tts_configured: boolean;
+    stt_fallback_configured: boolean;
+    recommended_mode: 'liveavatar' | 'studio';
+}
+
+export interface StudioBootstrapResponse {
+    mode: 'STUDIO';
+    capabilities: AvatarCapabilitiesResponse;
+    candidate_id: number;
+    candidate_name: string;
+    position: string;
+    current_stage: string;
+    answered_count: number;
+    max_questions: number;
+    opening_question: string | null;
+    question_order: number | null;
+    is_completed: boolean;
+}
+
+export interface TtsVisemeEvent {
+    time_ms: number;
+    duration_ms: number;
+    viseme: string;
+    word?: string;
+}
+
+export interface TtsVisemesResponse {
+    speech_session_id: string;
+    text: string;
+    audio_base64: string;
+    mime_type: string;
+    duration_ms: number;
+    tts_latency_ms: number;
+    visemes: TtsVisemeEvent[];
+}
+
 export interface AvatarSessionResponse {
     session_id: string | null;
     session_token: string;
@@ -162,6 +202,7 @@ export interface AvatarSessionResponse {
     max_questions: number;
     opening_question: string | null;
     question_order: number | null;
+    is_completed?: boolean;
 }
 
 export interface DeepgramTokenResponse {
@@ -199,6 +240,74 @@ export class ProviderUnavailableError extends Error {
         this.configured = configured;
         this.missingKeys = missingKeys;
     }
+}
+
+export async function getAvatarCapabilities(): Promise<AvatarCapabilitiesResponse> {
+    const response = await fetch(`${API_BASE}/api/avatar/capabilities`, {
+        method: 'GET',
+        headers: {
+            'bypass-tunnel-reminder': 'true',
+        },
+        cache: 'no-store',
+    });
+    if (!response.ok) {
+        return {
+            liveavatar_configured: false,
+            deepgram_configured: false,
+            llm_configured: true,
+            tts_configured: true,
+            stt_fallback_configured: true,
+            recommended_mode: 'studio',
+        };
+    }
+    return response.json();
+}
+
+export async function bootstrapAvatarStudio(params: {
+    candidateId?: number;
+    secureToken?: string;
+}): Promise<StudioBootstrapResponse> {
+    const response = await fetch(`${API_BASE}/api/avatar/bootstrap`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'bypass-tunnel-reminder': 'true',
+        },
+        body: JSON.stringify({
+            candidate_id: params.candidateId,
+            secure_token: params.secureToken,
+        }),
+    });
+
+    if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        const detail = body?.detail;
+        const msg =
+            (typeof detail === 'object' ? detail?.message : detail) ||
+            `Studio session bootstrap failed (HTTP ${response.status})`;
+        const configured = typeof detail === 'object' ? Boolean(detail?.configured) : response.status !== 503;
+        const missingKeys = typeof detail === 'object' && Array.isArray(detail?.missing_keys) ? detail.missing_keys : [];
+        throw new ProviderUnavailableError(msg, response.status, configured, missingKeys);
+    }
+
+    return response.json();
+}
+
+export async function synthesizeTtsWithVisemes(text: string, signal?: AbortSignal): Promise<TtsVisemesResponse> {
+    const response = await fetch(`${API_BASE}/api/interviews/tts-visemes`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'bypass-tunnel-reminder': 'true',
+        },
+        body: JSON.stringify({ text }),
+        signal,
+    });
+
+    if (!response.ok) {
+        throw new Error(`TTS synthesis failed (HTTP ${response.status})`);
+    }
+    return response.json();
 }
 
 export async function createAvatarSession(params: {
