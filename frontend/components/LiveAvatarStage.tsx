@@ -325,6 +325,7 @@ export default function LiveAvatarStage({
                             lipPress: base.lipPress,
                             teethVisible: base.teethVisible,
                             amplitude: 0.35 + wave * 0.55,
+                            viseme: shapeKey,
                         });
                         visemeRafRef.current = requestAnimationFrame(pulseLoop);
                     };
@@ -424,6 +425,7 @@ export default function LiveAvatarStage({
                         lipPress: shape.lipPress,
                         teethVisible: shape.teethVisible,
                         amplitude: amp,
+                        viseme: inWindow ? active.viseme : 'sil',
                     });
 
                     visemeRafRef.current = requestAnimationFrame(animateVisemes);

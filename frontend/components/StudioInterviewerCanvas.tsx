@@ -10,6 +10,7 @@ export interface VisemeTargetFrame {
     lipPress: number;
     teethVisible: number;
     amplitude: number;
+    viseme?: string;
 }
 
 export const VISEME_SHAPES: Record<string, Omit<VisemeTargetFrame, 'amplitude'> & { amp: number }> = {
@@ -30,16 +31,81 @@ export const VISEME_SHAPES: Record<string, Omit<VisemeTargetFrame, 'amplitude'> 
     aa:  { jawOpen: 0.84, lipWidth: 1.06, lipRound: 0.14, lipPress: 0.0, teethVisible: 0.60, amp: 0.96 },
 };
 
-// Measured normalized landmarks for /interviewer_avatar.png (1024x1024)
-const LANDMARKS = {
-    leftEyeX: 0.448,
-    rightEyeX: 0.560,
-    eyeY: 0.305,
-    mouthCenterX: 0.502,
-    lipLeftX: 0.448,
-    lipRightX: 0.556,
-    lipSeamY: 0.411,
-};
+// Exact sprite coordinates on 1024x1024 /interviewer_avatar.png
+const MOUTH_RECT = { x: 380 / 1024, y: 368 / 1024, w: 256 / 1024, h: 156 / 1024 };
+const EYE_RECT = { x: 388 / 1024, y: 278 / 1024, w: 240 / 1024, h: 64 / 1024 };
+
+interface PoseWeights {
+    wSpeak: number;
+    wWide: number;
+    wRound: number;
+    amplitude: number;
+}
+
+function computeTargetPoseWeights(fsm: InterviewFSMState, frame: VisemeTargetFrame | null): PoseWeights {
+    if (fsm !== 'AI_SPEAKING' || !frame) {
+        return { wSpeak: 0, wWide: 0, wRound: 0, amplitude: 0 };
+    }
+
+    const amp = Math.max(0, Math.min(1, frame.amplitude));
+    const vis = frame.viseme || '';
+
+    // Bilabial closure / silence -> relax toward closed lips
+    if (vis === 'sil' || vis === 'PP' || frame.lipPress > 0.65) {
+        return { wSpeak: 0.04, wWide: 0.0, wRound: 0.0, amplitude: amp * 0.25 };
+    }
+
+    // Rounded vowels / lip protrusion (oh, ou, RR, CH)
+    if (vis === 'oh' || vis === 'ou' || frame.lipRound > 0.45) {
+        const roundIntensity = Math.min(1, 0.55 + amp * 0.45);
+        return {
+            wSpeak: 0.15 * (1 - roundIntensity),
+            wWide: 0.0,
+            wRound: roundIntensity,
+            amplitude: amp,
+        };
+    }
+
+    if (vis === 'RR' || vis === 'CH') {
+        return {
+            wSpeak: 0.42,
+            wWide: 0.08,
+            wRound: Math.min(0.75, 0.35 + amp * 0.4),
+            amplitude: amp,
+        };
+    }
+
+    // Wide open vowels (aa, kk)
+    if (vis === 'aa' || frame.jawOpen > 0.68) {
+        const wideIntensity = Math.min(1, 0.48 + amp * 0.52);
+        return {
+            wSpeak: 0.28 * (1 - wideIntensity * 0.5),
+            wWide: wideIntensity,
+            wRound: 0.0,
+            amplitude: amp,
+        };
+    }
+
+    if (vis === 'kk' || vis === 'E') {
+        const wideMix = Math.min(0.65, 0.22 + amp * 0.42);
+        const speakMix = Math.min(0.95, 0.58 + amp * 0.35);
+        return {
+            wSpeak: speakMix,
+            wWide: wideMix,
+            wRound: 0.0,
+            amplitude: amp,
+        };
+    }
+
+    // Conversational dental / front vowels / consonants (FF, TH, SS, DD, nn, ih)
+    const speakIntensity = Math.min(1, 0.42 + frame.jawOpen * 0.45 + amp * 0.42);
+    return {
+        wSpeak: speakIntensity,
+        wWide: amp > 0.72 ? (amp - 0.72) * 0.85 : 0.0,
+        wRound: 0.0,
+        amplitude: amp,
+    };
+}
 
 interface StudioInterviewerCanvasProps {
     fsm: InterviewFSMState;
@@ -49,10 +115,10 @@ interface StudioInterviewerCanvasProps {
 }
 
 /**
- * 60fps Photorealistic Canvas Avatar for Ananya Sharma:
- * - Feathered lower-lip & chin jaw articulation driven by phoneme visemes + audio amplitude
- * - Oral cavity shading, teeth, and bilabial/rounded lip shapes
- * - Natural eyelid blinking, breathing, speaking head tilt, and listening micro-nods
+ * Photorealistic 60fps Talking-Head Canvas Renderer for Ananya Sharma:
+ * - Zero synthetic painted ovals or geometric teeth
+ * - Blends aligned real photographic mouth/jaw/cheek & blink sprites
+ * - Natural webcam-like head micro-motion, breathing, speaking emphasis, and listening nods
  */
 export default function StudioInterviewerCanvas({
     fsm,
@@ -61,140 +127,118 @@ export default function StudioInterviewerCanvas({
     isUserSpeaking = false,
 }: StudioInterviewerCanvasProps) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const imgRef = useRef<HTMLImageElement | null>(null);
-    const offscreenJawRef = useRef<HTMLCanvasElement | null>(null);
-    const [imageReady, setImageReady] = useState(false);
-    const [imageFailed, setImageFailed] = useState(false);
+    const imagesRef = useRef<{
+        base: HTMLImageElement | null;
+        speak: HTMLImageElement | null;
+        wide: HTMLImageElement | null;
+        round: HTMLImageElement | null;
+        blink: HTMLImageElement | null;
+    }>({ base: null, speak: null, wide: null, round: null, blink: null });
+    const [ready, setReady] = useState(false);
+    const [failed, setFailed] = useState(false);
 
-    const targetRef = useRef<VisemeTargetFrame>({
-        jawOpen: 0,
-        lipWidth: 1,
-        lipRound: 0,
-        lipPress: 0,
-        teethVisible: 0,
-        amplitude: 0,
-    });
-    const currentRef = useRef<VisemeTargetFrame>({ ...targetRef.current });
+    const targetRef = useRef<PoseWeights>({ wSpeak: 0, wWide: 0, wRound: 0, amplitude: 0 });
+    const currentRef = useRef<PoseWeights>({ wSpeak: 0, wWide: 0, wRound: 0, amplitude: 0 });
     const stateRef = useRef({ fsm, stage, isUserSpeaking });
     stateRef.current = { fsm, stage, isUserSpeaking };
 
     useEffect(() => {
-        if (fsm === 'AI_SPEAKING' && visemeFrame) {
-            targetRef.current = visemeFrame;
-        } else {
-            targetRef.current = {
-                jawOpen: 0,
-                lipWidth: 1,
-                lipRound: 0,
-                lipPress: 0,
-                teethVisible: 0,
-                amplitude: 0,
-            };
-        }
+        targetRef.current = computeTargetPoseWeights(fsm, visemeFrame);
     }, [fsm, visemeFrame]);
 
     useEffect(() => {
-        const img = new Image();
-        img.src = '/interviewer_avatar.png';
-        img.onload = () => {
-            imgRef.current = img;
-            try {
-                const jawCanvas = document.createElement('canvas');
-                const sw = Math.round(img.width * 0.24);
-                const sh = Math.round(img.height * 0.115);
-                jawCanvas.width = sw;
-                jawCanvas.height = sh;
-                const jctx = jawCanvas.getContext('2d');
-                if (jctx) {
-                    const sx = Math.round(img.width * (LANDMARKS.mouthCenterX - 0.12));
-                    const sy = Math.round(img.height * LANDMARKS.lipSeamY);
-                    jctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+        let cancelled = false;
+        const loadImg = (src: string) =>
+            new Promise<HTMLImageElement>((resolve, reject) => {
+                const img = new Image();
+                img.onload = () => resolve(img);
+                img.onerror = () => reject(new Error(`Failed to load ${src}`));
+                img.src = src;
+            });
 
-                    const imgData = jctx.getImageData(0, 0, sw, sh);
-                    const d = imgData.data;
-                    for (let y = 0; y < sh; y++) {
-                        const ny = y / sh;
-                        const bottomFade = ny > 0.65 ? Math.max(0, 1 - (ny - 0.65) / 0.35) : 1;
-                        const topFade = ny < 0.04 ? ny / 0.04 : 1;
-                        for (let x = 0; x < sw; x++) {
-                            const nx = Math.abs(x / sw - 0.5) * 2;
-                            const sideFade = nx > 0.58 ? Math.max(0, 1 - (nx - 0.58) / 0.42) : 1;
-                            const alpha = Math.min(1, bottomFade * topFade * sideFade);
-                            const idx = (y * sw + x) * 4 + 3;
-                            d[idx] = Math.round(d[idx] * alpha);
-                        }
-                    }
-                    jctx.putImageData(imgData, 0, 0);
-                    offscreenJawRef.current = jawCanvas;
-                }
-            } catch {
-                offscreenJawRef.current = null;
-            }
-            setImageReady(true);
+        Promise.all([
+            loadImg('/interviewer_avatar.png'),
+            loadImg('/avatar/mouth_speak.png'),
+            loadImg('/avatar/mouth_wide_aa.png'),
+            loadImg('/avatar/mouth_round_oh.png'),
+            loadImg('/avatar/eyes_blink.png'),
+        ])
+            .then(([base, speak, wide, round, blink]) => {
+                if (cancelled) return;
+                imagesRef.current = { base, speak, wide, round, blink };
+                setReady(true);
+            })
+            .catch(() => {
+                if (!cancelled) setFailed(true);
+            });
+
+        return () => {
+            cancelled = true;
         };
-        img.onerror = () => setImageFailed(true);
     }, []);
 
     useEffect(() => {
-        if (!imageReady || imageFailed) return;
+        if (!ready || failed) return;
         const canvas = canvasRef.current;
-        const img = imgRef.current;
-        if (!canvas || !img) return;
+        const { base, speak, wide, round, blink } = imagesRef.current;
+        if (!canvas || !base) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
         let rafId = 0;
-        let nextBlinkAt = performance.now() + 2400;
-        let blinkProgress = 0;
+        let nextBlinkAt = performance.now() + 2200;
+        let blinkDurationMs = 175;
 
         const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
         const render = (now: number) => {
             const w = canvas.width;
             const h = canvas.height;
-            const { fsm: st, stage: stg, isUserSpeaking: userTalk } = stateRef.current;
+            const { fsm: st, isUserSpeaking: userTalk } = stateRef.current;
 
             const tgt = targetRef.current;
             const cur = currentRef.current;
-            const smooth = st === 'AI_SPEAKING' ? 0.46 : 0.22;
-            cur.jawOpen = lerp(cur.jawOpen, tgt.jawOpen, smooth);
-            cur.lipWidth = lerp(cur.lipWidth, tgt.lipWidth, smooth);
-            cur.lipRound = lerp(cur.lipRound, tgt.lipRound, smooth);
-            cur.lipPress = lerp(cur.lipPress, tgt.lipPress, smooth);
-            cur.teethVisible = lerp(cur.teethVisible, tgt.teethVisible, smooth);
-            cur.amplitude = lerp(cur.amplitude, tgt.amplitude, 0.35);
+            const smooth = st === 'AI_SPEAKING' ? 0.36 : 0.18;
+            cur.wSpeak = lerp(cur.wSpeak, tgt.wSpeak, smooth);
+            cur.wWide = lerp(cur.wWide, tgt.wWide, smooth);
+            cur.wRound = lerp(cur.wRound, tgt.wRound, smooth);
+            cur.amplitude = lerp(cur.amplitude, tgt.amplitude, 0.28);
 
-            // Natural blinking every 2.8-5.0s
+            // Natural blinking with occasional double-blink
+            let blinkAlpha = 0;
             if (now >= nextBlinkAt) {
                 const dt = now - nextBlinkAt;
-                if (dt < 165) {
-                    blinkProgress = Math.sin((dt / 165) * Math.PI);
+                if (dt < blinkDurationMs) {
+                    const p = dt / blinkDurationMs;
+                    blinkAlpha = Math.sin(p * Math.PI);
                 } else {
-                    blinkProgress = 0;
-                    nextBlinkAt = now + 2800 + Math.random() * 2200;
+                    blinkAlpha = 0;
+                    const doubleBlink = Math.random() < 0.18;
+                    nextBlinkAt = now + (doubleBlink ? 240 : 2800 + Math.random() * 2300);
+                    blinkDurationMs = 155 + Math.random() * 35;
                 }
-            } else {
-                blinkProgress = 0;
             }
 
-            // Conversational breathing, speaking head articulation, and attentive listening nods
-            const breathY = Math.sin(now / 1550) * 1.4;
+            // Organic webcam-like human micro-motion (never frozen)
+            const tSec = now / 1000;
+            const breathY = Math.sin(tSec * 1.45) * 1.6;
+            const idleSwayX = Math.sin(tSec * 0.72) * 1.2 + Math.cos(tSec * 0.43) * 0.7;
+            const idleTilt = Math.sin(tSec * 0.58) * 0.0045;
+
+            const speakNodY =
+                st === 'AI_SPEAKING'
+                    ? Math.sin(tSec * 5.2) * 2.1 * (0.25 + cur.amplitude)
+                    : st === 'LISTENING' && userTalk
+                      ? Math.sin(tSec * 3.1) * 1.9
+                      : 0;
             const speakTilt =
                 st === 'AI_SPEAKING'
-                    ? Math.sin(now / 520) * 0.008 * (0.35 + cur.amplitude)
-                    : st === 'LISTENING'
-                      ? Math.sin(now / 2200) * 0.004
-                      : st === 'THINKING'
-                        ? Math.sin(now / 1700) * 0.005
-                        : 0;
-            const headNodY =
-                st === 'AI_SPEAKING'
-                    ? Math.sin(now / 360) * 2.0 * (0.25 + cur.amplitude)
-                    : st === 'LISTENING' && userTalk
-                      ? Math.sin(now / 650) * 1.8
+                    ? Math.sin(tSec * 2.6) * 0.009 * (0.3 + cur.amplitude)
+                    : st === 'THINKING'
+                      ? Math.sin(tSec * 1.4) * 0.007
                       : 0;
 
-            const srcSize = img.width;
+            const srcSize = base.width;
             const aspect = w / h;
             const cropW = srcSize;
             const cropH = srcSize / aspect;
@@ -202,144 +246,49 @@ export default function StudioInterviewerCanvas({
 
             ctx.clearRect(0, 0, w, h);
             ctx.save();
-            ctx.translate(w / 2, h / 2 + breathY + headNodY);
-            ctx.rotate(speakTilt);
-            ctx.scale(1.018, 1.018);
-            ctx.drawImage(img, 0, cropY, cropW, cropH, -w / 2, -h / 2, w, h);
+            ctx.translate(w / 2 + idleSwayX, h / 2 + breathY + speakNodY);
+            ctx.rotate(idleTilt + speakTilt);
+            ctx.scale(1.022, 1.022);
 
-            const toCanvasX = (nx: number) => (nx - 0.5) * w;
-            const toCanvasY = (ny: number) => ((ny * srcSize - cropY) / cropH - 0.5) * h;
+            // Base portrait
+            ctx.drawImage(base, 0, cropY, cropW, cropH, -w / 2, -h / 2, w, h);
 
-            const mx = toCanvasX(LANDMARKS.mouthCenterX);
-            const seamY = toCanvasY(LANDMARKS.lipSeamY);
-            const mouthSpan = (LANDMARKS.lipRightX - LANDMARKS.lipLeftX) * w;
-            const jawDropPx = cur.jawOpen * h * 0.052;
+            // Helper to map normalized 1024x1024 sprite coordinates onto canvas
+            const mapRect = (rect: { x: number; y: number; w: number; h: number }) => {
+                const dx = (rect.x - 0.5) * w;
+                const dy = ((rect.y * srcSize - cropY) / cropH - 0.5) * h;
+                const dw = rect.w * w;
+                const dh = ((rect.h * srcSize) / cropH) * h;
+                return { dx, dy, dw, dh };
+            };
 
-            // 1. Lower-lip & chin displacement + oral cavity & teeth
-            if (jawDropPx > 0.6) {
-                const lipW = mouthSpan * cur.lipWidth * (1 - cur.lipRound * 0.28);
-                const halfW = lipW * 0.46;
-                const cavityTop = seamY - 1.0;
-                const cavityBottom = seamY + jawDropPx;
-                const midY = (cavityTop + cavityBottom) * 0.5;
-
+            // Composite aligned photographic viseme sprites (zero painted ovals/rectangles!)
+            const mBox = mapRect(MOUTH_RECT);
+            if (speak && cur.wSpeak > 0.015) {
                 ctx.save();
-                ctx.beginPath();
-                ctx.moveTo(mx - halfW, seamY);
-                ctx.quadraticCurveTo(mx, seamY - Math.min(3, jawDropPx * 0.14), mx + halfW, seamY);
-                ctx.quadraticCurveTo(mx, cavityBottom + Math.min(4, jawDropPx * 0.15), mx - halfW, seamY);
-                ctx.closePath();
-
-                const cavityGrad = ctx.createLinearGradient(mx, cavityTop, mx, cavityBottom);
-                cavityGrad.addColorStop(0, 'rgba(34, 10, 14, 0.96)');
-                cavityGrad.addColorStop(0.65, 'rgba(54, 16, 22, 0.94)');
-                cavityGrad.addColorStop(1, 'rgba(84, 28, 36, 0.90)');
-                ctx.fillStyle = cavityGrad;
-                ctx.fill();
-                ctx.clip();
-
-                if (cur.teethVisible > 0.12 && jawDropPx > 2.4) {
-                    const teethH = Math.min(jawDropPx * 0.46, h * 0.016);
-                    const teethGrad = ctx.createLinearGradient(mx, cavityTop, mx, cavityTop + teethH);
-                    teethGrad.addColorStop(0, 'rgba(205, 195, 188, 0.92)');
-                    teethGrad.addColorStop(0.35, `rgba(246, 241, 236, ${Math.min(0.95, cur.teethVisible * 0.95)})`);
-                    teethGrad.addColorStop(1, `rgba(235, 228, 220, ${Math.min(0.92, cur.teethVisible * 0.9)})`);
-                    ctx.fillStyle = teethGrad;
-                    ctx.beginPath();
-                    ctx.roundRect(mx - halfW * 0.78, cavityTop - 1, halfW * 1.56, teethH + 1, 3);
-                    ctx.fill();
-                }
-
-                if (cur.jawOpen > 0.32 && jawDropPx > 6) {
-                    ctx.fillStyle = 'rgba(156, 72, 78, 0.68)';
-                    ctx.beginPath();
-                    ctx.ellipse(
-                        mx,
-                        cavityBottom - jawDropPx * 0.12,
-                        halfW * 0.58,
-                        jawDropPx * 0.34,
-                        0,
-                        Math.PI,
-                        Math.PI * 2
-                    );
-                    ctx.fill();
-                }
+                ctx.globalAlpha = Math.min(1, cur.wSpeak);
+                ctx.drawImage(speak, mBox.dx, mBox.dy, mBox.dw, mBox.dh);
                 ctx.restore();
-
-                const jawSprite = offscreenJawRef.current;
-                if (jawSprite) {
-                    const dw = w * 0.24 * (0.94 + (cur.lipWidth - 1) * 0.25);
-                    const dh = ((img.height * 0.115) / cropH) * h;
-                    const dx = mx - dw / 2;
-                    const dy = seamY + jawDropPx * 0.72;
-                    ctx.drawImage(jawSprite, dx, dy, dw, dh);
-                }
-
+            }
+            if (wide && cur.wWide > 0.015) {
                 ctx.save();
-                ctx.strokeStyle = 'rgba(110, 52, 54, 0.45)';
-                ctx.lineWidth = 1.4;
-                ctx.beginPath();
-                ctx.moveTo(mx - halfW, seamY);
-                ctx.quadraticCurveTo(mx, seamY - Math.min(3, jawDropPx * 0.14), mx + halfW, seamY);
-                ctx.stroke();
-
-                if (cur.lipRound > 0.35) {
-                    ctx.strokeStyle = `rgba(148, 82, 82, ${cur.lipRound * 0.42})`;
-                    ctx.lineWidth = 2.2;
-                    ctx.beginPath();
-                    ctx.ellipse(
-                        mx,
-                        midY + jawDropPx * 0.12,
-                        halfW * 0.92,
-                        jawDropPx * 0.68,
-                        0,
-                        0,
-                        Math.PI * 2
-                    );
-                    ctx.stroke();
-                }
+                ctx.globalAlpha = Math.min(1, cur.wWide);
+                ctx.drawImage(wide, mBox.dx, mBox.dy, mBox.dw, mBox.dh);
                 ctx.restore();
-            } else if (cur.lipPress > 0.4) {
+            }
+            if (round && cur.wRound > 0.015) {
                 ctx.save();
-                ctx.strokeStyle = 'rgba(116, 62, 62, 0.55)';
-                ctx.lineWidth = 1.8;
-                ctx.beginPath();
-                ctx.moveTo(mx - mouthSpan * 0.44, seamY);
-                ctx.quadraticCurveTo(mx, seamY + 1.0, mx + mouthSpan * 0.44, seamY);
-                ctx.stroke();
-                ctx.restore();
-            } else if (stg === 'greeting' || st === 'LISTENING' || st === 'COMPLETED') {
-                ctx.save();
-                ctx.strokeStyle = 'rgba(128, 70, 68, 0.22)';
-                ctx.lineWidth = 1.4;
-                ctx.beginPath();
-                ctx.moveTo(mx - mouthSpan * 0.47, seamY - 1.2);
-                ctx.quadraticCurveTo(mx, seamY + 2.6, mx + mouthSpan * 0.47, seamY - 1.2);
-                ctx.stroke();
+                ctx.globalAlpha = Math.min(1, cur.wRound);
+                ctx.drawImage(round, mBox.dx, mBox.dy, mBox.dw, mBox.dh);
                 ctx.restore();
             }
 
-            // 2. Natural eyelid blinking
-            if (blinkProgress > 0.05) {
-                const leftEyeX = toCanvasX(LANDMARKS.leftEyeX);
-                const rightEyeX = toCanvasX(LANDMARKS.rightEyeX);
-                const eyeY = toCanvasY(LANDMARKS.eyeY);
-                const eyeRx = w * 0.027;
-                const eyeRy = h * 0.017 * blinkProgress;
-
+            // Composite aligned photographic eyelid blink sprite
+            if (blink && blinkAlpha > 0.02) {
+                const eBox = mapRect(EYE_RECT);
                 ctx.save();
-                ctx.fillStyle = 'rgba(182, 134, 102, 0.94)';
-                for (const ex of [leftEyeX, rightEyeX]) {
-                    ctx.beginPath();
-                    ctx.ellipse(ex, eyeY, eyeRx, eyeRy, 0, 0, Math.PI * 2);
-                    ctx.fill();
-                    ctx.strokeStyle = 'rgba(42, 26, 20, 0.65)';
-                    ctx.lineWidth = 1.4;
-                    ctx.beginPath();
-                    ctx.moveTo(ex - eyeRx * 0.88, eyeY + eyeRy * 0.2);
-                    ctx.quadraticCurveTo(ex, eyeY + eyeRy * 0.85, ex + eyeRx * 0.88, eyeY + eyeRy * 0.2);
-                    ctx.stroke();
-                }
+                ctx.globalAlpha = Math.min(1, blinkAlpha);
+                ctx.drawImage(blink, eBox.dx, eBox.dy, eBox.dw, eBox.dh);
                 ctx.restore();
             }
 
@@ -349,9 +298,9 @@ export default function StudioInterviewerCanvas({
 
         rafId = requestAnimationFrame(render);
         return () => cancelAnimationFrame(rafId);
-    }, [imageReady, imageFailed]);
+    }, [ready, failed]);
 
-    if (imageFailed) {
+    if (failed) {
         return (
             <img
                 src="/interviewer_avatar.png"
