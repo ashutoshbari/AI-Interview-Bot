@@ -70,6 +70,8 @@ export class StudioSttClient {
     private usingRecorderFallback = false;
     private isRecording = false;
     private restartTimer: ReturnType<typeof setTimeout> | null = null;
+    private hasSpeechResult = false;
+    private voiceDetectedSinceMs: number | null = null;
 
     constructor(opts: StudioSttOptions) {
         this.opts = opts;
@@ -93,6 +95,8 @@ export class StudioSttClient {
 
             rec.onresult = (event: SpeechRecognitionEventLike) => {
                 if (this.closed || this.muted || this.paused) return;
+                this.hasSpeechResult = true;
+                this.voiceDetectedSinceMs = null;
                 let interim = '';
                 for (let i = event.resultIndex; i < event.results.length; i++) {
                     const res = event.results[i];
@@ -280,7 +284,23 @@ export class StudioSttClient {
                         sum += v * v;
                     }
                     const rms = Math.sqrt(sum / buf.length);
-                    this.opts.onAudioLevel?.(Math.min(1, rms * 4.5));
+                    const level = Math.min(1, rms * 4.5);
+                    this.opts.onAudioLevel?.(level);
+
+                    // Auto-switch to MediaRecorder if Web Speech produces zero text during sustained speech.
+                    if (!this.usingRecorderFallback && !this.hasSpeechResult) {
+                        if (level > 0.14) {
+                            const now = performance.now();
+                            if (this.voiceDetectedSinceMs === null) {
+                                this.voiceDetectedSinceMs = now;
+                            } else if (now - this.voiceDetectedSinceMs >= 3200) {
+                                this.voiceDetectedSinceMs = null;
+                                this.enableRecorderFallback();
+                            }
+                        } else {
+                            this.voiceDetectedSinceMs = null;
+                        }
+                    }
                 }
                 this.levelRaf = requestAnimationFrame(tick);
             };

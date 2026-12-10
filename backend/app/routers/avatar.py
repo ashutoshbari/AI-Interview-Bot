@@ -76,6 +76,10 @@ class AvatarSessionRequest(BaseModel):
     candidate_id: Optional[int] = None
     secure_token: Optional[str] = None
     mode: Optional[str] = Field(default=None, pattern="^(FULL|LITE)$")
+    face_id: Optional[str] = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    )
 
 
 class ChatMessage(BaseModel):
@@ -206,9 +210,13 @@ async def create_simli_session(
     )
 
     face_id = (
-        settings.SIMLI_FACE_ID.strip()
-        if _is_configured(settings.SIMLI_FACE_ID)
-        else "14c60d62-6ebf-424d-b626-1f4f91c33b04"
+        payload.face_id.strip()
+        if payload.face_id
+        else (
+            settings.SIMLI_FACE_ID.strip()
+            if _is_configured(settings.SIMLI_FACE_ID)
+            else "a6d08e06-038a-4b32-84ae-b02e0f0f1140"
+        )
     )
     api_base = settings.SIMLI_API_URL.rstrip("/")
     token_url = f"{api_base}/compose/token"
@@ -226,8 +234,8 @@ async def create_simli_session(
                     "handleSilence": True,
                     "maxSessionLength": 900,
                     "maxIdleTime": 300,
-                    "streaming_width": 1024,
-                    "streaming_height": 576,
+                    "streaming_width": 512,
+                    "streaming_height": 512,
                 },
             )
     except httpx.TimeoutException as exc:

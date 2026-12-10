@@ -283,6 +283,7 @@ export async function getAvatarCapabilities(): Promise<AvatarCapabilitiesRespons
 export async function createSimliSession(params: {
     candidateId?: number;
     secureToken?: string;
+    faceId?: string;
 }): Promise<SimliSessionResponse> {
     const response = await fetch(`${API_BASE}/api/avatar/simli-session`, {
         method: 'POST',
@@ -293,6 +294,7 @@ export async function createSimliSession(params: {
         body: JSON.stringify({
             candidate_id: params.candidateId,
             secure_token: params.secureToken,
+            face_id: params.faceId,
         }),
     });
 
