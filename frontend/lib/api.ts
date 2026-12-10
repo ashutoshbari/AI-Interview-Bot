@@ -151,11 +151,27 @@ export async function transcribeAudio(audioBlob: Blob): Promise<TranscriptionRes
 
 export interface AvatarCapabilitiesResponse {
     liveavatar_configured: boolean;
+    simli_configured: boolean;
     deepgram_configured: boolean;
     llm_configured: boolean;
     tts_configured: boolean;
     stt_fallback_configured: boolean;
-    recommended_mode: 'liveavatar' | 'studio';
+    recommended_mode: 'liveavatar' | 'simli' | 'studio';
+}
+
+export interface SimliSessionResponse {
+    mode: 'SIMLI';
+    session_token: string;
+    face_id: string;
+    candidate_id: number;
+    candidate_name: string;
+    position: string;
+    current_stage: string;
+    answered_count: number;
+    max_questions: number;
+    opening_question: string | null;
+    question_order: number | null;
+    is_completed: boolean;
 }
 
 export interface StudioBootstrapResponse {
@@ -253,6 +269,7 @@ export async function getAvatarCapabilities(): Promise<AvatarCapabilitiesRespons
     if (!response.ok) {
         return {
             liveavatar_configured: false,
+            simli_configured: false,
             deepgram_configured: false,
             llm_configured: true,
             tts_configured: true,
@@ -260,6 +277,36 @@ export async function getAvatarCapabilities(): Promise<AvatarCapabilitiesRespons
             recommended_mode: 'studio',
         };
     }
+    return response.json();
+}
+
+export async function createSimliSession(params: {
+    candidateId?: number;
+    secureToken?: string;
+}): Promise<SimliSessionResponse> {
+    const response = await fetch(`${API_BASE}/api/avatar/simli-session`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'bypass-tunnel-reminder': 'true',
+        },
+        body: JSON.stringify({
+            candidate_id: params.candidateId,
+            secure_token: params.secureToken,
+        }),
+    });
+
+    if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        const detail = body?.detail;
+        const msg =
+            (typeof detail === 'object' ? detail?.message : detail) ||
+            `Simli session failed (HTTP ${response.status})`;
+        const configured = typeof detail === 'object' ? Boolean(detail?.configured) : response.status !== 503;
+        const missingKeys = typeof detail === 'object' && Array.isArray(detail?.missing_keys) ? detail.missing_keys : [];
+        throw new ProviderUnavailableError(msg, response.status, configured, missingKeys);
+    }
+
     return response.json();
 }
 

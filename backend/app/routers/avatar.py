@@ -100,15 +100,24 @@ def _build_capabilities() -> Dict[str, Any]:
     liveavatar_ok = _is_configured(settings.LIVEAVATAR_API_KEY) and _is_configured(
         settings.LIVEAVATAR_AVATAR_ID
     )
+    simli_ok = _is_configured(settings.SIMLI_API_KEY)
     deepgram_ok = _is_configured(settings.DEEPGRAM_API_KEY)
     llm_ok = has_real_llm_key()
+    recommended = (
+        "liveavatar"
+        if liveavatar_ok
+        else "simli"
+        if simli_ok
+        else "studio"
+    )
     return {
         "liveavatar_configured": liveavatar_ok,
+        "simli_configured": simli_ok,
         "deepgram_configured": deepgram_ok,
         "llm_configured": llm_ok,
         "tts_configured": True,
         "stt_fallback_configured": llm_ok,
-        "recommended_mode": "liveavatar" if (liveavatar_ok and deepgram_ok) else "studio",
+        "recommended_mode": recommended,
     }
 
 
@@ -169,6 +178,96 @@ async def bootstrap_studio_session(
     return {
         "mode": "STUDIO",
         "capabilities": _build_capabilities(),
+        **info,
+    }
+
+
+@router.post("/avatar/simli-session")
+async def create_simli_session(
+    payload: AvatarSessionRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Create a Simli WebRTC session token server-side so SIMLI_API_KEY stays off the client.
+    Simli offers 50 free neural video minutes/month without a credit card.
+    """
+    if not _is_configured(settings.SIMLI_API_KEY):
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "Simli neural video provider is not configured on the backend. Set SIMLI_API_KEY.",
+                "configured": False,
+                "missing_keys": ["SIMLI_API_KEY"],
+            },
+        )
+
+    candidate = await _resolve_candidate(
+        db, candidate_id=payload.candidate_id, secure_token=payload.secure_token
+    )
+
+    face_id = (
+        settings.SIMLI_FACE_ID.strip()
+        if _is_configured(settings.SIMLI_FACE_ID)
+        else "14c60d62-6ebf-424d-b626-1f4f91c33b04"
+    )
+    api_base = settings.SIMLI_API_URL.rstrip("/")
+    token_url = f"{api_base}/compose/token"
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0)) as client:
+            resp = await client.post(
+                token_url,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-simli-api-key": settings.SIMLI_API_KEY.strip(),
+                },
+                json={
+                    "faceId": face_id,
+                    "handleSilence": True,
+                    "maxSessionLength": 900,
+                    "maxIdleTime": 300,
+                    "streaming_width": 1024,
+                    "streaming_height": 576,
+                },
+            )
+    except httpx.TimeoutException as exc:
+        logger.error("Simli session token timed out: %s", exc)
+        raise HTTPException(
+            status_code=504,
+            detail={"message": "Timed out connecting to Simli video service.", "configured": True},
+        ) from exc
+    except httpx.RequestError as exc:
+        logger.error("Simli session token request failed: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail={"message": "Unable to reach Simli video service.", "configured": True},
+        ) from exc
+
+    if resp.status_code >= 400:
+        err_preview = resp.text[:300]
+        logger.error("Simli API error %s: %s", resp.status_code, err_preview)
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "message": f"Simli rejected session creation (HTTP {resp.status_code}).",
+                "provider_error": err_preview,
+                "configured": True,
+            },
+        )
+
+    raw = resp.json()
+    session_token = raw.get("session_token") if isinstance(raw, dict) else None
+    if not session_token:
+        raise HTTPException(
+            status_code=502,
+            detail={"message": "Simli returned no session_token.", "configured": True},
+        )
+
+    info = await _load_candidate_bootstrap(db, candidate)
+    return {
+        "mode": "SIMLI",
+        "session_token": session_token,
+        "face_id": face_id,
         **info,
     }
 

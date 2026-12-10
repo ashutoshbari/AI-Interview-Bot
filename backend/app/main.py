@@ -111,6 +111,7 @@ async def api_health():
     sms_ok = bool(settings.TWILIO_ACCOUNT_SID and "your" not in settings.TWILIO_ACCOUNT_SID.lower())
     ai_ok = bool(settings.GEMINI_API_KEY and not settings.GEMINI_API_KEY.startswith("your_"))
     liveavatar_ok = bool(settings.LIVEAVATAR_API_KEY and settings.LIVEAVATAR_AVATAR_ID)
+    simli_ok = bool(settings.SIMLI_API_KEY and not settings.SIMLI_API_KEY.startswith("your_"))
     deepgram_ok = bool(settings.DEEPGRAM_API_KEY)
     return {
         "status": "ok",
@@ -122,6 +123,7 @@ async def api_health():
         "email": "ok" if email_ok else "not_configured",
         "sms": "ok" if sms_ok else "not_configured",
         "liveavatar": "ok" if liveavatar_ok else "not_configured",
+        "simli": "ok" if simli_ok else "not_configured",
         "deepgram": "ok" if deepgram_ok else "not_configured",
         "studio_mode": "ok" if ai_ok else "no_key",
         "timestamp": _dt.datetime.utcnow().isoformat(),
