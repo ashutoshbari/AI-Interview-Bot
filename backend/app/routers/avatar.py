@@ -221,6 +221,26 @@ async def create_simli_session(
     api_base = settings.SIMLI_API_URL.rstrip("/")
     token_url = f"{api_base}/compose/token"
 
+    simli_payload: Dict[str, Any] = {
+        "faceId": face_id,
+        "handleSilence": True,
+        "maxSessionLength": 900,
+        "maxIdleTime": 300,
+        "streaming_width": 910,
+        "streaming_height": 512,
+    }
+    if face_id == "a6d08e06-038a-4b32-84ae-b02e0f0f1140":
+        simli_payload.update({
+            "avatar_position_x": 0.5,
+            "avatar_position_y": 1.0,
+            "camera": {
+                "pos_x_off": 0.36,
+                "pos_y_off": -0.34,
+                "pos_z_off": 0.22,
+                "zoom": 0.82,
+            },
+        })
+
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0)) as client:
             resp = await client.post(
@@ -229,14 +249,7 @@ async def create_simli_session(
                     "Content-Type": "application/json",
                     "x-simli-api-key": settings.SIMLI_API_KEY.strip(),
                 },
-                json={
-                    "faceId": face_id,
-                    "handleSilence": True,
-                    "maxSessionLength": 900,
-                    "maxIdleTime": 300,
-                    "streaming_width": 512,
-                    "streaming_height": 512,
-                },
+                json=simli_payload,
             )
     except httpx.TimeoutException as exc:
         logger.error("Simli session token timed out: %s", exc)

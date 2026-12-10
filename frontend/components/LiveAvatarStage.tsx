@@ -1561,12 +1561,12 @@ export default function LiveAvatarStage({
                 {/* LEFT COLUMN: Ananya Video Stage + Controls + 7-Stage Pipeline */}
                 <div className={`${chatOpen ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-4`}>
                     {/* Video / Lip-Sync Canvas Viewport */}
-                    <div className="relative w-full aspect-[4/3] sm:aspect-[16/10] rounded-3xl overflow-hidden bg-[#060b16] border border-white/10 shadow-[0_24px_70px_rgba(0,0,0,0.65)]">
+                    <div className="relative w-full aspect-video rounded-3xl overflow-hidden bg-[#060b16] border border-white/10 shadow-[0_24px_70px_rgba(0,0,0,0.65)]">
                         <video
                             ref={videoRef}
                             playsInline
                             autoPlay
-                            className={`w-full h-full object-cover transition-opacity duration-500 ${
+                            className={`w-full h-full object-cover object-center transition-opacity duration-500 ${
                                 activeMode === 'studio'
                                     ? 'hidden'
                                     : fsm === 'PRE_JOIN' || fsm === 'ERROR'
@@ -1641,30 +1641,7 @@ export default function LiveAvatarStage({
                             </span>
                         </div>
 
-                        {/* Live Subtitles Strip at very bottom (never hides Ananya's face) */}
-                        {fsm === 'AI_SPEAKING' && ananyaCaption && (
-                            <div className="absolute bottom-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
-                                <div className="max-w-xl px-4 py-2 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-cyan-400/25 text-xs sm:text-sm text-slate-100 text-center shadow-lg">
-                                    <span className="text-cyan-300 font-semibold mr-1.5">Ananya:</span>
-                                    {ananyaCaption}
-                                </div>
-                            </div>
-                        )}
-
-                        {fsm === 'LISTENING' && activeSpeechCaption && (
-                            <div className="absolute bottom-3 left-3 right-3 z-20 flex justify-center">
-                                <div className="max-w-xl px-4 py-2 rounded-2xl bg-slate-950/85 backdrop-blur-md border border-emerald-400/30 text-xs sm:text-sm text-slate-100 text-center shadow-lg flex items-center gap-3">
-                                    <span>{activeSpeechCaption}</span>
-                                    <button
-                                        type="button"
-                                        onClick={submitCurrentUtterance}
-                                        className="shrink-0 px-2.5 py-1 rounded-full bg-emerald-500 text-slate-950 text-[11px] font-semibold hover:bg-emerald-400 transition"
-                                    >
-                                        Send
-                                    </button>
-                                </div>
-                            </div>
-                        )}
+                        {/* Live subtitles stay outside the video frame so Ananya's face & lip-sync remain 100% unobstructed */}
 
                         {/* PRE_JOIN Launch Overlay */}
                         {fsm === 'PRE_JOIN' && (
@@ -1783,7 +1760,37 @@ export default function LiveAvatarStage({
 
                     {/* Dedicated Control Bar Below Video (never obscures Ananya's face) */}
                     {fsm !== 'PRE_JOIN' && (
-                        <div className="glass-card p-3 sm:p-3.5 border border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5">
+                        <>
+                            {(fsm === 'AI_SPEAKING' && ananyaCaption) ||
+                            (fsm === 'LISTENING' && activeSpeechCaption) ? (
+                                <div className="glass-card px-4 py-2.5 border border-[var(--border)] flex items-center justify-between gap-3 text-xs sm:text-sm">
+                                    {fsm === 'AI_SPEAKING' && ananyaCaption ? (
+                                        <p className="text-[var(--text-primary)] leading-snug">
+                                            <span className="text-cyan-500 font-semibold mr-1.5">
+                                                Ananya:
+                                            </span>
+                                            {ananyaCaption}
+                                        </p>
+                                    ) : (
+                                        <div className="w-full flex items-center justify-between gap-3">
+                                            <p className="text-[var(--text-primary)] leading-snug">
+                                                <span className="text-emerald-500 font-semibold mr-1.5">
+                                                    You:
+                                                </span>
+                                                {activeSpeechCaption}
+                                            </p>
+                                            <button
+                                                type="button"
+                                                onClick={submitCurrentUtterance}
+                                                className="shrink-0 px-3 py-1 rounded-full bg-emerald-500 text-slate-950 text-xs font-semibold hover:bg-emerald-400 transition"
+                                            >
+                                                Send
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            ) : null}
+                            <div className="glass-card p-3 sm:p-3.5 border border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5">
                             <div className="flex flex-wrap items-center gap-2">
                                 <button
                                     type="button"
@@ -1857,6 +1864,7 @@ export default function LiveAvatarStage({
                                 </button>
                             </div>
                         </div>
+                        </>
                     )}
 
                     {/* 7-Stage Interview Progress & Session Telemetry Card (fills blank space meaningfully) */}
