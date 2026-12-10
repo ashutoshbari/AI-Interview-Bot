@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     LIVEAVATAR_MODE: str = "FULL"
     SIMLI_API_KEY: str = ""
     SIMLI_FACE_ID: str = "a6d08e06-038a-4b32-84ae-b02e0f0f1140"
+    SIMLI_BACKGROUND_ID: str = "064d4cf0-f1d5-42c2-a885-6643bc10222d"
     SIMLI_API_URL: str = "https://api.simli.ai"
     DEEPGRAM_API_KEY: str = ""
 

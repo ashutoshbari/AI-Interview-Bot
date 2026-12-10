@@ -229,12 +229,14 @@ async def create_simli_session(
         "streaming_width": 910,
         "streaming_height": 512,
     }
+    if _is_configured(settings.SIMLI_BACKGROUND_ID):
+        simli_payload["background_id"] = settings.SIMLI_BACKGROUND_ID.strip()
     if face_id == "a6d08e06-038a-4b32-84ae-b02e0f0f1140":
         simli_payload.update({
             "avatar_position_x": 0.5,
             "avatar_position_y": 1.0,
             "camera": {
-                "pos_x_off": 0.36,
+                "pos_x_off": 0.24,
                 "pos_y_off": -0.34,
                 "pos_z_off": 0.22,
                 "zoom": 0.82,

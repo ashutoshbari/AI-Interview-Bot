@@ -46,6 +46,8 @@ services:
         sync: false
       - key: SIMLI_FACE_ID
         value: "a6d08e06-038a-4b32-84ae-b02e0f0f1140"
+      - key: SIMLI_BACKGROUND_ID
+        value: "064d4cf0-f1d5-42c2-a885-6643bc10222d"
       - key: LIVEAVATAR_API_KEY
         sync: false
       - key: LIVEAVATAR_AVATAR_ID
