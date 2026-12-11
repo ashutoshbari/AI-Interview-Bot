@@ -29,10 +29,11 @@ export default function Header() {
 
   const navItems = [
     { label: 'Home', href: '/', icon: '🏠' },
-    { label: 'Verify', href: '/verify', icon: '🔑' },
-    { label: 'Interview', href: '/interview', icon: '🎙️' },
-    { label: 'Scorecard', href: '/report', icon: '📊' },
-    { label: 'Dashboard', href: '/dashboard', icon: '📋' },
+    { label: 'Practice', href: '/online-interview-practice', icon: '🎙️' },
+    { label: 'AI Mock', href: '/ai-mock-interview', icon: '🤖' },
+    { label: 'Tech Prep', href: '/technical-interview-preparation', icon: '💻' },
+    { label: 'Guides', href: '/interview-preparation', icon: '📚' },
+    { label: 'How It Works', href: '/how-it-works', icon: '⚡' },
   ];
 
   return (
@@ -65,12 +66,15 @@ export default function Header() {
         {/* Center: Desktop Nav Pills (hidden on mobile) */}
         <nav className="hidden md:flex items-center gap-1 bg-[var(--surface-hover)] p-1 rounded-full border border-[var(--border)]">
           {navItems.map((item) => {
-            const isActive = pathname === item.href;
+            const isActive =
+              item.href === '/'
+                ? pathname === '/'
+                : pathname === item.href || pathname.startsWith(`${item.href}/`);
             return (
               <Link
                 key={item.href}
                 href={item.href}
-                className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
+                className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap ${
                   isActive
                     ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-500/25'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
@@ -87,8 +91,8 @@ export default function Header() {
           <ThemeToggle />
           
           <Link
-            href="/"
-            className="hidden sm:inline-flex btn-primary text-xs px-4 sm:px-5 py-2 sm:py-2.5 rounded-full font-bold shadow-lg items-center gap-2"
+            href="/#start-interview-form"
+            className="hidden sm:inline-flex btn-primary text-xs px-4 sm:px-5 py-2 sm:py-2.5 rounded-full font-bold shadow-lg items-center gap-2 shrink-0"
           >
             <span>Start AI Interview</span>
           </Link>
@@ -172,7 +176,7 @@ export default function Header() {
             {/* Drawer Footer & Actions */}
             <div className="space-y-4 pt-6 border-t border-[var(--border)]">
               <Link
-                href="/"
+                href="/#start-interview-form"
                 className="btn-primary w-full py-3.5 text-sm font-bold rounded-xl shadow-lg flex items-center justify-center gap-2 min-h-[48px]"
               >
                 <span>Start AI Interview ➔</span>
