@@ -462,11 +462,13 @@ async def text_to_speech(payload: TTSRequest):
 
     try:
         audio_bytes = await synthesize_speech(text)
+        media_type = "audio/wav" if audio_bytes[:4] == b"RIFF" else "audio/mpeg"
+        ext = "wav" if media_type == "audio/wav" else "mp3"
         return StreamingResponse(
             iter([audio_bytes]),
-            media_type="audio/mpeg",
+            media_type=media_type,
             headers={
-                "Content-Disposition": "inline; filename=response.mp3",
+                "Content-Disposition": f"inline; filename=response.{ext}",
                 "Cache-Control": "no-cache",
             },
         )

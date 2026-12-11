@@ -144,7 +144,8 @@ export function getPdfUrl(candidateId: number): string {
 
 export async function transcribeAudio(audioBlob: Blob): Promise<TranscriptionResponse> {
     const formData = new FormData();
-    formData.append('audio', audioBlob, 'answer.webm');
+    const ext = audioBlob.type.includes('wav') ? 'wav' : 'webm';
+    formData.append('audio', audioBlob, `answer.${ext}`);
     const response = await api.post<TranscriptionResponse>('/api/interviews/transcribe', formData);
     return response.data;
 }
@@ -259,25 +260,38 @@ export class ProviderUnavailableError extends Error {
 }
 
 export async function getAvatarCapabilities(): Promise<AvatarCapabilitiesResponse> {
-    const response = await fetch(`${API_BASE}/api/avatar/capabilities`, {
-        method: 'GET',
-        headers: {
-            'bypass-tunnel-reminder': 'true',
-        },
-        cache: 'no-store',
-    });
-    if (!response.ok) {
-        return {
-            liveavatar_configured: false,
-            simli_configured: false,
-            deepgram_configured: false,
-            llm_configured: true,
-            tts_configured: true,
-            stt_fallback_configured: true,
-            recommended_mode: 'studio',
-        };
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            const response = await fetch(`${API_BASE}/api/avatar/capabilities`, {
+                method: 'GET',
+                headers: {
+                    'bypass-tunnel-reminder': 'true',
+                },
+                cache: 'no-store',
+            });
+            if (response.ok) {
+                return await response.json();
+            }
+            lastError = new Error(`Capabilities check returned HTTP ${response.status}`);
+            if (response.status < 500 && response.status !== 429) {
+                break;
+            }
+        } catch (err) {
+            lastError = err;
+        }
+        if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        }
     }
-    return response.json();
+    throw new ProviderUnavailableError(
+        lastError instanceof Error
+            ? `Unable to reach AI video backend (${lastError.message}). Please retry.`
+            : 'Unable to reach AI video backend. Please retry.',
+        503,
+        false,
+        []
+    );
 }
 
 export async function createSimliSession(params: {

@@ -25,6 +25,7 @@ import {
     PanelRightOpen,
     CheckCircle2,
     AudioLines,
+    Volume2,
 } from 'lucide-react';
 import {
     bootstrapAvatarStudio,
@@ -35,15 +36,11 @@ import {
     ProviderUnavailableError,
     streamAnanyaCompletion,
     synthesizeTtsWithVisemes,
+    transcribeAudio,
     type AnanyaMetaPayload,
-    type TtsVisemeEvent,
 } from '@/lib/api';
 import { DeepgramSttClient } from '@/lib/deepgramStt';
 import { StudioSttClient } from '@/lib/studioSpeech';
-import StudioInterviewerCanvas, {
-    VISEME_SHAPES,
-    type VisemeTargetFrame,
-} from '@/components/StudioInterviewerCanvas';
 import {
     type InterviewFSMState,
     canTransitionFSM,
@@ -87,7 +84,7 @@ const AVATAR_PERSONAS = [
     {
         id: 'a6d08e06-038a-4b32-84ae-b02e0f0f1140',
         label: 'Zahra • Neural Video',
-        subtitle: 'Recommended Free HD WebRTC',
+        subtitle: 'Recommended HD WebRTC',
     },
     {
         id: 'f735e62c-dce7-4c0b-8e85-1c7e21774c45',
@@ -99,17 +96,13 @@ const AVATAR_PERSONAS = [
         label: 'Lina • Neural Video',
         subtitle: 'Sharp Technical Interviewer',
     },
-    {
-        id: 'studio-indian',
-        label: 'Ananya • Indian Portrait',
-        subtitle: '100% Indian Avatar • Zero Lag',
-    },
 ] as const;
 
 type AvatarPersonaId = (typeof AVATAR_PERSONAS)[number]['id'];
 
 async function decodeBase64AudioToSimliPcm16(
-    base64Audio: string
+    base64Audio: string,
+    sharedCtx?: AudioContext | null
 ): Promise<{ pcmBytes: Uint8Array; durationMs: number }> {
     const binary = atob(base64Audio);
     const compressed = new Uint8Array(binary.length);
@@ -124,7 +117,8 @@ async function decodeBase64AudioToSimliPcm16(
         throw new Error('Web Audio API unavailable');
     }
 
-    const decodeCtx = new AudioCtx();
+    const canReuse = Boolean(sharedCtx && sharedCtx.state !== 'closed');
+    const decodeCtx = canReuse ? (sharedCtx as AudioContext) : new AudioCtx();
     try {
         const decoded = await decodeCtx.decodeAudioData(compressed.buffer.slice(0));
         const targetRate = 16000;
@@ -135,21 +129,84 @@ async function decodeBase64AudioToSimliPcm16(
         src.connect(offline.destination);
         src.start(0);
         const rendered = await offline.startRendering();
-        const floatSamples = rendered.getChannelData(0);
+        const rawSamples = rendered.getChannelData(0);
 
-        const int16 = new Int16Array(floatSamples.length);
-        for (let i = 0; i < floatSamples.length; i++) {
-            const s = Math.max(-1, Math.min(1, floatSamples[i]));
+        // Trim leading/trailing dead silence while keeping a 40ms breath pad
+        const silenceThresh = 0.008;
+        let startIdx = 0;
+        while (startIdx < rawSamples.length - 1 && Math.abs(rawSamples[startIdx]) <= silenceThresh) {
+            startIdx++;
+        }
+        let endIdx = rawSamples.length - 1;
+        while (endIdx > startIdx && Math.abs(rawSamples[endIdx]) <= silenceThresh) {
+            endIdx--;
+        }
+        const padSamples = 640; // 40ms @ 16kHz
+        startIdx = Math.max(0, startIdx - padSamples);
+        endIdx = Math.min(rawSamples.length - 1, endIdx + padSamples);
+        const trimmed =
+            endIdx > startIdx ? rawSamples.subarray(startIdx, endIdx + 1) : rawSamples;
+
+        // Normalize speech level so Simli's lip-sync articulates every syllable crisply
+        let peak = 0;
+        for (let i = 0; i < trimmed.length; i++) {
+            const absVal = Math.abs(trimmed[i]);
+            if (absVal > peak) peak = absVal;
+        }
+        const gain = peak > 0.02 ? Math.min(2.2, 0.86 / peak) : 1.0;
+        const fadeSamples = Math.min(96, Math.floor(trimmed.length / 4)); // 6ms anti-click fade
+
+        const int16 = new Int16Array(trimmed.length);
+        for (let i = 0; i < trimmed.length; i++) {
+            let env = 1.0;
+            if (fadeSamples > 0) {
+                if (i < fadeSamples) env = i / fadeSamples;
+                else if (i >= trimmed.length - fadeSamples) {
+                    env = (trimmed.length - 1 - i) / fadeSamples;
+                }
+            }
+            const s = Math.max(-1, Math.min(1, trimmed[i] * gain * env));
             int16[i] = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
         }
 
         return {
             pcmBytes: new Uint8Array(int16.buffer),
-            durationMs: Math.max(400, Math.round(decoded.duration * 1000)),
+            durationMs: Math.max(400, Math.round((trimmed.length / targetRate) * 1000)),
         };
     } finally {
-        decodeCtx.close().catch(() => {});
+        if (!canReuse) {
+            decodeCtx.close().catch(() => {});
+        }
     }
+}
+
+function encodeFloat32Wav(samples: Float32Array, sampleRate: number = 16000): Blob {
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(buffer);
+    const writeStr = (offset: number, str: string) => {
+        for (let i = 0; i < str.length; i++) {
+            view.setUint8(offset + i, str.charCodeAt(i));
+        }
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + samples.length * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, samples.length * 2, true);
+    let offset = 44;
+    for (let i = 0; i < samples.length; i++, offset += 2) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(offset, s < 0 ? s * 32768 : s * 32767, true);
+    }
+    return new Blob([buffer], { type: 'audio/wav' });
 }
 
 function formatElapsed(seconds: number): string {
@@ -168,8 +225,8 @@ export default function LiveAvatarStage({
     onStageChange,
     onFinishEarly,
 }: LiveAvatarStageProps) {
-    const [fsm, setFsm] = useState<InterviewFSMState>('PRE_JOIN');
-    const [activeMode, setActiveMode] = useState<'liveavatar' | 'simli' | 'studio'>('studio');
+    const [fsm, setFsm] = useState<InterviewFSMState>('CONNECTING');
+    const [activeMode, setActiveMode] = useState<'liveavatar' | 'simli' | 'voice'>('simli');
     const [resolvedPosition, setResolvedPosition] = useState(position);
     const [isMuted, setIsMuted] = useState(false);
     const [chatOpen, setChatOpen] = useState(true);
@@ -178,7 +235,6 @@ export default function LiveAvatarStage({
     const [committedUtterance, setCommittedUtterance] = useState('');
     const [ananyaCaption, setAnanyaCaption] = useState('');
     const [audioLevel, setAudioLevel] = useState(0);
-    const [visemeFrame, setVisemeFrame] = useState<VisemeTargetFrame | null>(null);
     const [currentStage, setCurrentStage] = useState(initialStage);
     const [questionNumber, setQuestionNumber] = useState(1);
     const [maxQuestions, setMaxQuestions] = useState(12);
@@ -196,30 +252,33 @@ export default function LiveAvatarStage({
     const [transcribingManual, setTranscribingManual] = useState(false);
     const [modeNotice, setModeNotice] = useState<string | null>(null);
     const [selectedPersona, setSelectedPersona] = useState<AvatarPersonaId>('a6d08e06-038a-4b32-84ae-b02e0f0f1140');
+    const [audioBlocked, setAudioBlocked] = useState(false);
+    const [handsFreeVoiceActive, setHandsFreeVoiceActive] = useState(false);
 
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const simliAudioRef = useRef<HTMLAudioElement | null>(null);
     const simliClientRef = useRef<SimliClient | null>(null);
     const simliStreamCancelRef = useRef<(() => void) | null>(null);
     const simliTurnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const simliEchoGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const simliSpeakMinEndAtRef = useRef<number>(0);
+    const simliStreamingDoneRef = useRef<boolean>(true);
+    const simliRemainingMsRef = useRef<number>(0);
     const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
     const sessionRef = useRef<LiveAvatarSession | null>(null);
     const sessionMetaRef = useRef<{
         sessionId: string | null;
         sessionToken: string | null;
     }>({ sessionId: null, sessionToken: null });
-    const activeModeRef = useRef<'liveavatar' | 'simli' | 'studio'>('studio');
+    const activeModeRef = useRef<'liveavatar' | 'simli' | 'voice'>('simli');
+    const selectedPersonaRef = useRef<AvatarPersonaId>('a6d08e06-038a-4b32-84ae-b02e0f0f1140');
     const micStreamRef = useRef<MediaStream | null>(null);
     const deepgramRef = useRef<DeepgramSttClient | null>(null);
     const studioSttRef = useRef<StudioSttClient | null>(null);
     const completionAbortRef = useRef<AbortController | null>(null);
     const ttsAbortRef = useRef<AbortController | null>(null);
     const studioAudioRef = useRef<HTMLAudioElement | null>(null);
-    const studioAnalyserRef = useRef<AnalyserNode | null>(null);
-    const studioMediaSrcRef = useRef<MediaElementAudioSourceNode | null>(null);
-    const visemeRafRef = useRef<number | null>(null);
-    const fsmRef = useRef<InterviewFSMState>('PRE_JOIN');
+    const fsmRef = useRef<InterviewFSMState>('CONNECTING');
     const currentQuestionOrderRef = useRef<number | undefined>(undefined);
     const pauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -227,9 +286,17 @@ export default function LiveAvatarStage({
     const committedTextRef = useRef('');
     const interimTextRef = useRef('');
     const isMutedRef = useRef(false);
-    const cleanedUpRef = useRef(false);
+    const sessionEpochRef = useRef(0);
     const audioUnlockCtxRef = useRef<AudioContext | null>(null);
+    const pendingAudioUnlockRef = useRef<(() => Promise<void>) | null>(null);
     const completionTriggeredRef = useRef(false);
+    const onInterviewCompleteRef = useRef(onInterviewComplete);
+    onInterviewCompleteRef.current = onInterviewComplete;
+    const onStageChangeRef = useRef(onStageChange);
+    onStageChangeRef.current = onStageChange;
+    const onFinishEarlyRef = useRef(onFinishEarly);
+    onFinishEarlyRef.current = onFinishEarly;
+    const runAnanyaTurnRef = useRef<(answerText?: string, clarificationOnly?: boolean) => Promise<void>>(async () => {});
 
     const transitionFSM = useCallback((next: InterviewFSMState) => {
         setFsm((prev) => {
@@ -261,19 +328,28 @@ export default function LiveAvatarStage({
         (speaker: 'ananya' | 'candidate', text: string, stage?: string) => {
             const clean = text.trim();
             if (!clean) return;
-            setTranscripts((prev) => [
-                ...prev,
-                {
-                    id: `${speaker}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                    speaker,
-                    text: clean,
-                    stage,
-                    timestamp: new Date().toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                    }),
-                },
-            ]);
+            setTranscripts((prev) => {
+                if (
+                    prev.length > 0 &&
+                    prev[prev.length - 1].speaker === speaker &&
+                    prev[prev.length - 1].text === clean
+                ) {
+                    return prev;
+                }
+                return [
+                    ...prev,
+                    {
+                        id: `${speaker}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        speaker,
+                        text: clean,
+                        stage,
+                        timestamp: new Date().toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                        }),
+                    },
+                ];
+            });
         },
         []
     );
@@ -297,19 +373,7 @@ export default function LiveAvatarStage({
     const stopStudioSpeech = useCallback(() => {
         ttsAbortRef.current?.abort();
         ttsAbortRef.current = null;
-        if (visemeRafRef.current !== null) {
-            cancelAnimationFrame(visemeRafRef.current);
-            visemeRafRef.current = null;
-        }
-        if (studioMediaSrcRef.current) {
-            try {
-                studioMediaSrcRef.current.disconnect();
-            } catch {
-                // Ignore
-            }
-            studioMediaSrcRef.current = null;
-        }
-        studioAnalyserRef.current = null;
+        pendingAudioUnlockRef.current = null;
         if (studioAudioRef.current) {
             studioAudioRef.current.onended = null;
             studioAudioRef.current.onerror = null;
@@ -332,19 +396,24 @@ export default function LiveAvatarStage({
             clearTimeout(simliTurnTimerRef.current);
             simliTurnTimerRef.current = null;
         }
+        if (simliEchoGuardTimerRef.current) {
+            clearTimeout(simliEchoGuardTimerRef.current);
+            simliEchoGuardTimerRef.current = null;
+        }
+        simliStreamingDoneRef.current = true;
+        simliRemainingMsRef.current = 0;
         simliSpeakMinEndAtRef.current = 0;
         try {
             simliClientRef.current?.ClearBuffer();
         } catch {
             // Ignore Simli buffer clear error
         }
-        setVisemeFrame(null);
     }, []);
 
     const scheduleIdleCheckInRef = useRef<() => void>(() => {});
 
-    const speakInStudioMode = useCallback(
-        async (text: string) => {
+    const speakInVoiceMode = useCallback(
+        async (text: string, epoch: number) => {
             const clean = text.trim();
             if (!clean) {
                 transitionFSM('LISTENING');
@@ -363,16 +432,16 @@ export default function LiveAvatarStage({
             ttsAbortRef.current = controller;
 
             const finishSpeaking = () => {
-                if (visemeRafRef.current !== null) {
-                    cancelAnimationFrame(visemeRafRef.current);
-                    visemeRafRef.current = null;
-                }
-                setVisemeFrame(null);
-                if (cleanedUpRef.current || completionTriggeredRef.current) return;
+                if (sessionEpochRef.current !== epoch || completionTriggeredRef.current) return;
                 if (fsmRef.current === 'AI_SPEAKING') {
                     transitionFSM('LISTENING');
-                    setSttPaused(isMutedRef.current);
-                    scheduleIdleCheckInRef.current();
+                    simliEchoGuardTimerRef.current = setTimeout(() => {
+                        simliEchoGuardTimerRef.current = null;
+                        if (sessionEpochRef.current === epoch && fsmRef.current === 'LISTENING') {
+                            setSttPaused(isMutedRef.current);
+                            scheduleIdleCheckInRef.current();
+                        }
+                    }, 220);
                 }
             };
 
@@ -380,7 +449,8 @@ export default function LiveAvatarStage({
                 if (
                     typeof window === 'undefined' ||
                     !('speechSynthesis' in window) ||
-                    controller.signal.aborted
+                    controller.signal.aborted ||
+                    sessionEpochRef.current !== epoch
                 ) {
                     finishSpeaking();
                     return;
@@ -396,32 +466,7 @@ export default function LiveAvatarStage({
                         voices[0];
                     if (preferred) utter.voice = preferred;
                     utter.rate = 0.98;
-                    utter.pitch = 1.04;
-
-                    const shapeKeys = ['aa', 'E', 'ih', 'oh', 'DD', 'SS', 'PP', 'ou'];
-                    let syllableIdx = 0;
-                    utter.onboundary = () => {
-                        syllableIdx++;
-                    };
-
-                    const pulseLoop = (now: number) => {
-                        if (fsmRef.current !== 'AI_SPEAKING' || controller.signal.aborted) return;
-                        const wave = Math.abs(Math.sin(now / 95));
-                        const shapeKey = shapeKeys[(Math.floor(now / 130) + syllableIdx) % shapeKeys.length];
-                        const base = VISEME_SHAPES[shapeKey] || VISEME_SHAPES.aa;
-                        setVisemeFrame({
-                            jawOpen: base.jawOpen * (0.55 + wave * 0.45),
-                            lipWidth: base.lipWidth,
-                            lipRound: base.lipRound,
-                            lipPress: base.lipPress,
-                            teethVisible: base.teethVisible,
-                            amplitude: 0.35 + wave * 0.55,
-                            viseme: shapeKey,
-                        });
-                        visemeRafRef.current = requestAnimationFrame(pulseLoop);
-                    };
-                    visemeRafRef.current = requestAnimationFrame(pulseLoop);
-
+                    utter.pitch = 1.03;
                     utter.onend = finishSpeaking;
                     utter.onerror = finishSpeaking;
                     window.speechSynthesis.speak(utter);
@@ -432,7 +477,7 @@ export default function LiveAvatarStage({
 
             try {
                 const tts = await synthesizeTtsWithVisemes(clean, controller.signal);
-                if (controller.signal.aborted || cleanedUpRef.current) return;
+                if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
 
                 if (!tts.audio_base64) {
                     fallbackBrowserSpeech();
@@ -440,96 +485,33 @@ export default function LiveAvatarStage({
                 }
 
                 const audio = new Audio(`data:${tts.mime_type || 'audio/mpeg'};base64,${tts.audio_base64}`);
+                audio.muted = false;
+                audio.volume = 1.0;
                 studioAudioRef.current = audio;
-
-                // Optional Web Audio analyser for real-time acoustic amplitude modulation
-                let freqBuf: Uint8Array<ArrayBuffer> | null = null;
-                try {
-                    const ctx = audioUnlockCtxRef.current;
-                    if (ctx && ctx.state !== 'closed') {
-                        if (ctx.state === 'suspended') {
-                            await ctx.resume();
-                        }
-                        const src = ctx.createMediaElementSource(audio);
-                        const analyser = ctx.createAnalyser();
-                        analyser.fftSize = 128;
-                        src.connect(analyser);
-                        analyser.connect(ctx.destination);
-                        studioMediaSrcRef.current = src;
-                        studioAnalyserRef.current = analyser;
-                        freqBuf = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
-                    }
-                } catch {
-                    // Fallback to viseme energy timeline if MediaElementSource cannot attach
-                    studioAnalyserRef.current = null;
-                }
-
-                const visemes: TtsVisemeEvent[] = Array.isArray(tts.visemes) ? tts.visemes : [];
-                let visemeIdx = 0;
-
-                const animateVisemes = () => {
-                    if (
-                        cleanedUpRef.current ||
-                        controller.signal.aborted ||
-                        studioAudioRef.current !== audio ||
-                        audio.paused
-                    ) {
-                        return;
-                    }
-                    const elapsedMs = audio.currentTime * 1000;
-                    while (
-                        visemeIdx + 1 < visemes.length &&
-                        visemes[visemeIdx + 1].time_ms <= elapsedMs
-                    ) {
-                        visemeIdx++;
-                    }
-
-                    // Measure live acoustic amplitude from AudioContext if attached
-                    let liveAmp = -1;
-                    if (studioAnalyserRef.current && freqBuf) {
-                        studioAnalyserRef.current.getByteTimeDomainData(freqBuf);
-                        let sum = 0;
-                        for (let i = 0; i < freqBuf.length; i++) {
-                            const v = (freqBuf[i] - 128) / 128;
-                            sum += v * v;
-                        }
-                        liveAmp = Math.min(1, Math.sqrt(sum / freqBuf.length) * 3.8);
-                    }
-
-                    const active = visemes[visemeIdx];
-                    const inWindow =
-                        active &&
-                        elapsedMs >= active.time_ms &&
-                        elapsedMs <= active.time_ms + active.duration_ms;
-
-                    const shape = inWindow
-                        ? VISEME_SHAPES[active.viseme] || VISEME_SHAPES.aa
-                        : VISEME_SHAPES.sil;
-
-                    const amp = liveAmp >= 0 ? Math.max(liveAmp, shape.amp * 0.45) : shape.amp;
-                    const jawMod = liveAmp >= 0 ? 0.45 + liveAmp * 0.75 : 1.0;
-
-                    setVisemeFrame({
-                        jawOpen: Math.min(1, shape.jawOpen * jawMod),
-                        lipWidth: shape.lipWidth,
-                        lipRound: shape.lipRound,
-                        lipPress: shape.lipPress,
-                        teethVisible: shape.teethVisible,
-                        amplitude: amp,
-                        viseme: inWindow ? active.viseme : 'sil',
-                    });
-
-                    visemeRafRef.current = requestAnimationFrame(animateVisemes);
-                };
 
                 audio.onended = finishSpeaking;
                 audio.onerror = () => fallbackBrowserSpeech();
 
                 try {
                     await audio.play();
-                    visemeRafRef.current = requestAnimationFrame(animateVisemes);
-                } catch {
-                    fallbackBrowserSpeech();
+                    setAudioBlocked(false);
+                } catch (playErr) {
+                    const errName = (playErr as Error)?.name || '';
+                    if (errName === 'NotAllowedError') {
+                        setAudioBlocked(true);
+                        pendingAudioUnlockRef.current = async () => {
+                            if (
+                                studioAudioRef.current === audio &&
+                                !controller.signal.aborted &&
+                                sessionEpochRef.current === epoch
+                            ) {
+                                await audio.play();
+                                setAudioBlocked(false);
+                            }
+                        };
+                    } else {
+                        fallbackBrowserSpeech();
+                    }
                 }
             } catch (err) {
                 if ((err as Error)?.name === 'AbortError') return;
@@ -540,7 +522,7 @@ export default function LiveAvatarStage({
     );
 
     const speakInSimliMode = useCallback(
-        async (text: string) => {
+        async (text: string, epoch: number) => {
             const clean = text.trim();
             if (!clean) {
                 transitionFSM('LISTENING');
@@ -559,32 +541,70 @@ export default function LiveAvatarStage({
             ttsAbortRef.current = controller;
 
             const finishSimliTurn = () => {
-                if (cleanedUpRef.current || completionTriggeredRef.current) return;
+                if (sessionEpochRef.current !== epoch || completionTriggeredRef.current) return;
                 if (fsmRef.current === 'AI_SPEAKING') {
                     transitionFSM('LISTENING');
-                    setSttPaused(isMutedRef.current);
-                    scheduleIdleCheckInRef.current();
+                    simliEchoGuardTimerRef.current = setTimeout(() => {
+                        simliEchoGuardTimerRef.current = null;
+                        if (sessionEpochRef.current === epoch && fsmRef.current === 'LISTENING') {
+                            setSttPaused(isMutedRef.current);
+                            scheduleIdleCheckInRef.current();
+                        }
+                    }, 220);
                 }
             };
 
             try {
                 const tts = await synthesizeTtsWithVisemes(clean, controller.signal);
-                if (controller.signal.aborted || cleanedUpRef.current) return;
+                if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
                 const simli = simliClientRef.current;
                 if (!tts.audio_base64 || !simli) {
-                    await speakInStudioMode(clean);
+                    await speakInVoiceMode(clean, epoch);
                     return;
                 }
 
                 const { pcmBytes, durationMs } = await decodeBase64AudioToSimliPcm16(
-                    tts.audio_base64
+                    tts.audio_base64,
+                    audioUnlockCtxRef.current
                 );
-                if (controller.signal.aborted || cleanedUpRef.current) return;
+                if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
+
+                // Ensure LiveKit WebRTC <audio> element is unmuted & playing
+                const lkRoom = (
+                    simli as unknown as {
+                        connection?: { pc?: { startAudio?: () => Promise<void>; canPlaybackAudio?: boolean } };
+                    }
+                )?.connection?.pc;
+                const ensureSimliAudioPlaying = async () => {
+                    try {
+                        await lkRoom?.startAudio?.();
+                    } catch {
+                        // Continue to HTMLAudioElement check
+                    }
+                    if (simliAudioRef.current) {
+                        simliAudioRef.current.muted = false;
+                        simliAudioRef.current.volume = 1.0;
+                        await simliAudioRef.current.play();
+                    }
+                    setAudioBlocked(false);
+                };
+
+                try {
+                    await ensureSimliAudioPlaying();
+                } catch (playErr) {
+                    if ((playErr as Error)?.name === 'NotAllowedError' || lkRoom?.canPlaybackAudio === false) {
+                        setAudioBlocked(true);
+                        pendingAudioUnlockRef.current = ensureSimliAudioPlaying;
+                    }
+                }
 
                 let streamStopped = false;
                 let paceTimer: ReturnType<typeof setTimeout> | null = null;
+                simliStreamingDoneRef.current = false;
+                simliRemainingMsRef.current = durationMs;
                 simliStreamCancelRef.current = () => {
                     streamStopped = true;
+                    simliStreamingDoneRef.current = true;
                     if (paceTimer) {
                         clearTimeout(paceTimer);
                         paceTimer = null;
@@ -592,7 +612,7 @@ export default function LiveAvatarStage({
                 };
 
                 simliSpeakMinEndAtRef.current =
-                    performance.now() + Math.max(1200, durationMs - 300);
+                    performance.now() + Math.max(900, durationMs - 150);
 
                 // Safety timer ensures LISTENING resumes even if WebRTC silent packet drops
                 if (simliTurnTimerRef.current) {
@@ -601,73 +621,99 @@ export default function LiveAvatarStage({
                 simliTurnTimerRef.current = setTimeout(() => {
                     simliTurnTimerRef.current = null;
                     finishSimliTurn();
-                }, durationMs + 1600);
+                }, durationMs + 2400);
 
-                // Direct PCM16 16kHz mono streaming with 3-chunk prebuffer eliminates
-                // AudioWorklet 1x jitter, lag, and silence gaps.
-                const CHUNK_BYTES = 6000; // 3000 Int16 samples = 187.5ms per packet
+                // Drift-compensated PCM16 16kHz mono streaming (~1.1s buffer lead)
+                // prevents WebRTC underruns, voice stutter, and lip-sync freezes.
+                const CHUNK_BYTES = 6000; // 3000 Int16 samples = 187.5ms
+                const BYTES_PER_MS = 32; // 16000 Hz * 2 bytes/sample = 32000 B/s
+                const MAX_LEAD_MS = 1800;
+                const PACE_MS = 115;
                 let offset = 0;
-                const prebufferCount = 3;
+                const prebufferCount = 4; // 750ms smooth initial buffer
                 for (let p = 0; p < prebufferCount && offset < pcmBytes.length; p++) {
                     const end = Math.min(offset + CHUNK_BYTES, pcmBytes.length);
                     simli.sendAudioData(pcmBytes.slice(offset, end));
                     offset = end;
                 }
 
-                const pushNextChunk = () => {
-                    if (streamStopped || controller.signal.aborted || cleanedUpRef.current) {
-                        return;
-                    }
-                    if (offset >= pcmBytes.length) {
-                        simliStreamCancelRef.current = null;
-                        return;
-                    }
-                    const end = Math.min(offset + CHUNK_BYTES, pcmBytes.length);
-                    simli.sendAudioData(pcmBytes.slice(offset, end));
-                    offset = end;
-                    if (offset < pcmBytes.length) {
-                        paceTimer = setTimeout(pushNextChunk, 160);
-                    } else {
-                        simliStreamCancelRef.current = null;
-                    }
-                };
+                const streamStartAt = performance.now();
+                simliRemainingMsRef.current = Math.max(0, durationMs - offset / BYTES_PER_MS);
 
-                if (offset < pcmBytes.length) {
-                    paceTimer = setTimeout(pushNextChunk, 160);
-                } else {
+                if (offset >= pcmBytes.length) {
+                    simliStreamingDoneRef.current = true;
                     simliStreamCancelRef.current = null;
+                } else {
+                    const pushNextChunk = () => {
+                        if (
+                            streamStopped ||
+                            controller.signal.aborted ||
+                            sessionEpochRef.current !== epoch
+                        ) {
+                            return;
+                        }
+                        if (offset >= pcmBytes.length) {
+                            simliStreamingDoneRef.current = true;
+                            simliStreamCancelRef.current = null;
+                            return;
+                        }
+
+                        const elapsedMs = performance.now() - streamStartAt;
+                        const sentMs = offset / BYTES_PER_MS;
+                        const leadMs = sentMs - elapsedMs;
+
+                        if (leadMs > MAX_LEAD_MS) {
+                            paceTimer = setTimeout(pushNextChunk, Math.min(180, leadMs - 1200));
+                            return;
+                        }
+
+                        const end = Math.min(offset + CHUNK_BYTES, pcmBytes.length);
+                        simli.sendAudioData(pcmBytes.slice(offset, end));
+                        offset = end;
+                        simliRemainingMsRef.current = Math.max(0, durationMs - offset / BYTES_PER_MS);
+
+                        if (offset < pcmBytes.length) {
+                            paceTimer = setTimeout(pushNextChunk, PACE_MS);
+                        } else {
+                            simliStreamingDoneRef.current = true;
+                            simliStreamCancelRef.current = null;
+                        }
+                    };
+                    paceTimer = setTimeout(pushNextChunk, PACE_MS);
                 }
             } catch (err) {
                 if ((err as Error)?.name === 'AbortError') return;
-                await speakInStudioMode(clean);
+                await speakInVoiceMode(clean, epoch);
             }
         },
-        [clearTurnTimers, setSttPaused, speakInStudioMode, stopStudioSpeech, transitionFSM]
+        [clearTurnTimers, setSttPaused, speakInVoiceMode, stopStudioSpeech, transitionFSM]
     );
 
     const speakReply = useCallback(
         (text: string) => {
             const clean = text.trim();
             if (!clean) return;
+            const epoch = sessionEpochRef.current;
             setAnanyaCaption(clean);
             if (activeModeRef.current === 'liveavatar' && sessionRef.current) {
                 try {
                     sessionRef.current.repeat(clean);
                     return;
                 } catch {
-                    // Fall through to Studio TTS
+                    // Fall through to voice fallback
                 }
             }
             if (activeModeRef.current === 'simli' && simliClientRef.current) {
-                void speakInSimliMode(clean);
+                void speakInSimliMode(clean, epoch);
                 return;
             }
-            void speakInStudioMode(clean);
+            void speakInVoiceMode(clean, epoch);
         },
-        [speakInSimliMode, speakInStudioMode]
+        [speakInSimliMode, speakInVoiceMode]
     );
 
-    // Silero VAD for low-latency (<150ms) acoustic barge-in
+    // Hands-free Silero VAD: continuously listens when fsm === LISTENING and
+    // auto-transcribes & submits speech whenever Web Speech yields no words.
     const vad = useMicVAD({
         startOnLoad: false,
         baseAssetPath: '/vad/',
@@ -675,7 +721,9 @@ export default function LiveAvatarStage({
         model: 'v5',
         positiveSpeechThreshold: 0.65,
         negativeSpeechThreshold: 0.4,
-        minSpeechMs: 90,
+        minSpeechMs: 240,
+        redemptionMs: 1200,
+        preSpeechPadMs: 240,
         getStream: async () => {
             if (!micStreamRef.current) {
                 micStreamRef.current = await navigator.mediaDevices.getUserMedia({
@@ -703,22 +751,72 @@ export default function LiveAvatarStage({
         },
         onSpeechStart: () => {
             if (isMutedRef.current) return;
-            // Only clear idle timer during LISTENING so speaker echo during AI_SPEAKING
-            // never aborts Gemini thinking or cuts Ananya off mid-sentence.
-            if (fsmRef.current === 'LISTENING' && idleTimerRef.current) {
-                clearTimeout(idleTimerRef.current);
-                idleTimerRef.current = null;
+            if (fsmRef.current === 'LISTENING') {
+                setHandsFreeVoiceActive(true);
+                if (idleTimerRef.current) {
+                    clearTimeout(idleTimerRef.current);
+                    idleTimerRef.current = null;
+                }
+            }
+        },
+        onSpeechEnd: async (audioFloat32: Float32Array) => {
+            setHandsFreeVoiceActive(false);
+            if (fsmRef.current !== 'LISTENING' || isMutedRef.current) return;
+            if (!audioFloat32 || audioFloat32.length < 4800) return;
+
+            // Give browser Web Speech a brief window to deliver any in-flight transcript
+            await new Promise((resolve) => setTimeout(resolve, 320));
+            if (fsmRef.current !== 'LISTENING' || isMutedRef.current) return;
+
+            const webSpeechHasText = Boolean(
+                committedTextRef.current.trim() || interimTextRef.current.trim()
+            );
+            if (webSpeechHasText) return;
+
+            // Compute RMS to ignore soft background clicks
+            let sumSq = 0;
+            for (let i = 0; i < audioFloat32.length; i++) {
+                sumSq += audioFloat32[i] * audioFloat32[i];
+            }
+            const rms = Math.sqrt(sumSq / audioFloat32.length);
+            if (rms < 0.012) return;
+
+            setTranscribingManual(true);
+            try {
+                const wavBlob = encodeFloat32Wav(audioFloat32, 16000);
+                const res = await transcribeAudio(wavBlob);
+                const spoken = (res?.text || '').trim();
+                if (spoken && fsmRef.current === 'LISTENING') {
+                    setTranscripts((prev) => [
+                        ...prev,
+                        {
+                            id: `candidate-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                            speaker: 'candidate',
+                            text: spoken,
+                            timestamp: new Date().toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                            }),
+                        },
+                    ]);
+                    void runAnanyaTurnRef.current(spoken);
+                }
+            } catch (vadTranscribeErr) {
+                console.warn('Hands-free speech transcription skipped:', vadTranscribeErr);
+            } finally {
+                setTranscribingManual(false);
             }
         },
     });
 
+    const vadStartRef = useRef(vad.start);
+    vadStartRef.current = vad.start;
     const vadPauseRef = useRef(vad.pause);
     vadPauseRef.current = vad.pause;
 
     const teardownAll = useCallback(
         (useBeacon: boolean) => {
-            if (cleanedUpRef.current) return;
-            cleanedUpRef.current = true;
+            sessionEpochRef.current += 1;
             clearTurnTimers();
 
             completionAbortRef.current?.abort();
@@ -767,17 +865,6 @@ export default function LiveAvatarStage({
         [clearTurnTimers, stopStudioSpeech]
     );
 
-    useEffect(() => {
-        const onPageHide = () => teardownAll(true);
-        window.addEventListener('pagehide', onPageHide);
-        window.addEventListener('beforeunload', onPageHide);
-        return () => {
-            window.removeEventListener('pagehide', onPageHide);
-            window.removeEventListener('beforeunload', onPageHide);
-            teardownAll(false);
-        };
-    }, [teardownAll]);
-
     const scheduleIdleCheckIn = useCallback(() => {
         if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
         if (idleCheckinSentRef.current) return;
@@ -802,6 +889,7 @@ export default function LiveAvatarStage({
 
     const runAnanyaTurn = useCallback(
         async (answerText?: string) => {
+            const epoch = sessionEpochRef.current;
             clearTurnTimers();
             setSttPaused(true);
             stopStudioSpeech();
@@ -828,7 +916,7 @@ export default function LiveAvatarStage({
                     }
                 );
 
-                if (controller.signal.aborted) return;
+                if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
 
                 const finalMeta = meta || streamedMeta;
                 if (finalMeta) {
@@ -838,7 +926,7 @@ export default function LiveAvatarStage({
                     }
                     if (finalMeta.stage) {
                         setCurrentStage(finalMeta.stage);
-                        onStageChange?.(finalMeta.stage);
+                        onStageChangeRef.current?.(finalMeta.stage);
                     }
                 }
 
@@ -855,13 +943,14 @@ export default function LiveAvatarStage({
                 if (finalMeta?.is_interview_complete && !completionTriggeredRef.current) {
                     completionTriggeredRef.current = true;
                     setTimeout(() => {
+                        if (sessionEpochRef.current !== epoch) return;
                         transitionFSM('COMPLETED');
                         teardownAll(false);
-                        onInterviewComplete(finalMeta.candidate_id || candidateId);
+                        onInterviewCompleteRef.current(finalMeta.candidate_id || candidateId);
                     }, 5200);
                 }
             } catch (err) {
-                if ((err as Error)?.name === 'AbortError') return;
+                if ((err as Error)?.name === 'AbortError' || sessionEpochRef.current !== epoch) return;
                 const message =
                     err instanceof Error
                         ? err.message
@@ -878,8 +967,6 @@ export default function LiveAvatarStage({
             appendTranscript,
             candidateId,
             clearTurnTimers,
-            onInterviewComplete,
-            onStageChange,
             secureToken,
             setSttPaused,
             speakReply,
@@ -888,6 +975,8 @@ export default function LiveAvatarStage({
             transitionFSM,
         ]
     );
+
+    runAnanyaTurnRef.current = runAnanyaTurn;
 
     const submitCurrentUtterance = useCallback(() => {
         if (pauseTimerRef.current) {
@@ -939,10 +1028,15 @@ export default function LiveAvatarStage({
     }, [submitCurrentUtterance]);
 
     const attachStudioSttAndVad = useCallback(
-        async (stream: MediaStream | null) => {
+        async (stream: MediaStream | null, epoch: number) => {
+            if (sessionEpochRef.current !== epoch) return;
             if (!stream) {
                 setChatOpen(true);
                 return;
+            }
+            if (studioSttRef.current) {
+                studioSttRef.current.close();
+                studioSttRef.current = null;
             }
             const studioStt = new StudioSttClient({
                 stream,
@@ -971,28 +1065,30 @@ export default function LiveAvatarStage({
             studioStt.start();
 
             try {
-                await vad.start();
+                await vadStartRef.current();
             } catch (vadErr) {
                 console.warn('Silero VAD unavailable; continuing with standard STT:', vadErr);
             }
         },
-        [scheduleSmartPause, vad]
+        [scheduleSmartPause]
     );
 
-    const startStudioSession = useCallback(
-        async (stream: MediaStream | null, notice?: string) => {
-            activeModeRef.current = 'studio';
-            setActiveMode('studio');
+    const startVoiceOnlySession = useCallback(
+        async (stream: MediaStream | null, epoch: number, notice?: string) => {
+            if (sessionEpochRef.current !== epoch) return;
+            activeModeRef.current = 'voice';
+            setActiveMode('voice');
             setModeNotice(notice || null);
 
             const bootstrap = await bootstrapAvatarStudio({
                 candidateId,
                 secureToken,
             });
+            if (sessionEpochRef.current !== epoch) return;
             if (bootstrap.is_completed) {
                 transitionFSM('COMPLETED');
                 teardownAll(false);
-                onInterviewComplete(bootstrap.candidate_id || candidateId);
+                onInterviewCompleteRef.current(bootstrap.candidate_id || candidateId);
                 return;
             }
 
@@ -1000,14 +1096,15 @@ export default function LiveAvatarStage({
             setMaxQuestions(bootstrap.max_questions || 12);
             if (bootstrap.current_stage) {
                 setCurrentStage(bootstrap.current_stage);
-                onStageChange?.(bootstrap.current_stage);
+                onStageChangeRef.current?.(bootstrap.current_stage);
             }
             if (bootstrap.question_order) {
                 currentQuestionOrderRef.current = bootstrap.question_order;
                 setQuestionNumber(bootstrap.question_order);
             }
 
-            await attachStudioSttAndVad(stream);
+            await attachStudioSttAndVad(stream, epoch);
+            if (sessionEpochRef.current !== epoch) return;
 
             if (bootstrap.opening_question) {
                 appendTranscript(
@@ -1015,7 +1112,7 @@ export default function LiveAvatarStage({
                     bootstrap.opening_question,
                     bootstrap.current_stage
                 );
-                await speakInStudioMode(bootstrap.opening_question);
+                await speakInVoiceMode(bootstrap.opening_question, epoch);
             } else {
                 await runAnanyaTurn(undefined);
             }
@@ -1024,19 +1121,18 @@ export default function LiveAvatarStage({
             appendTranscript,
             attachStudioSttAndVad,
             candidateId,
-            onInterviewComplete,
-            onStageChange,
             runAnanyaTurn,
             secureToken,
-            speakInStudioMode,
+            speakInVoiceMode,
             teardownAll,
             transitionFSM,
         ]
     );
 
     const connectWithCapabilities = useCallback(
-        async (stream: MediaStream | null, notice?: string) => {
+        async (stream: MediaStream | null, epoch: number, notice?: string) => {
             const caps = await getAvatarCapabilities();
+            if (sessionEpochRef.current !== epoch) return;
 
             if (!caps.llm_configured) {
                 throw new ProviderUnavailableError(
@@ -1047,112 +1143,212 @@ export default function LiveAvatarStage({
                 );
             }
 
-            if (
-                selectedPersona === 'studio-indian' ||
-                (!caps.liveavatar_configured && !caps.simli_configured)
-            ) {
-                await startStudioSession(stream, notice);
-                return;
+            if (!caps.liveavatar_configured && !caps.simli_configured) {
+                throw new ProviderUnavailableError(
+                    'Real-time human talking-head video requires SIMLI_API_KEY (or LIVEAVATAR_API_KEY) on the backend.',
+                    503,
+                    false,
+                    ['SIMLI_API_KEY']
+                );
             }
 
             if (!caps.liveavatar_configured && caps.simli_configured) {
-                try {
-                    activeModeRef.current = 'simli';
-                    setActiveMode('simli');
-                    setModeNotice(notice || null);
+                let lastSimliErr: unknown = null;
+                for (let attempt = 1; attempt <= 2; attempt++) {
+                    if (sessionEpochRef.current !== epoch) return;
+                    try {
+                        activeModeRef.current = 'simli';
+                        setActiveMode('simli');
+                        setModeNotice(notice || null);
 
-                    const simliData = await createSimliSession({
-                        candidateId,
-                        secureToken,
-                        faceId: selectedPersona,
-                    });
-                    if (simliData.is_completed) {
-                        transitionFSM('COMPLETED');
-                        teardownAll(false);
-                        onInterviewComplete(simliData.candidate_id || candidateId);
-                        return;
-                    }
-                    if (simliData.position) setResolvedPosition(simliData.position);
-                    setMaxQuestions(simliData.max_questions || 12);
-                    if (simliData.current_stage) {
-                        setCurrentStage(simliData.current_stage);
-                        onStageChange?.(simliData.current_stage);
-                    }
-                    if (simliData.question_order) {
-                        currentQuestionOrderRef.current = simliData.question_order;
-                        setQuestionNumber(simliData.question_order);
-                    }
+                        const simliData = await createSimliSession({
+                            candidateId,
+                            secureToken,
+                            faceId: selectedPersonaRef.current,
+                        });
+                        if (sessionEpochRef.current !== epoch) return;
 
-                    if (!videoRef.current || !simliAudioRef.current) {
-                        throw new Error('Video/audio elements unavailable for Simli WebRTC.');
-                    }
-
-                    // Mute <video> while playing Simli WebRTC audio via simliAudioRef so
-                    // browser autoplay policies never block requestVideoFrameCallback.
-                    videoRef.current.muted = true;
-                    videoRef.current.play().catch(() => {});
-                    simliAudioRef.current.play().catch(() => {});
-
-                    const simli = new SimliClient(
-                        simliData.session_token,
-                        videoRef.current,
-                        simliAudioRef.current,
-                        null,
-                        LogLevel.ERROR,
-                        'livekit'
-                    );
-                    simliClientRef.current = simli;
-
-                    simli.on('speaking', () => {
-                        clearTurnTimers();
-                        setSttPaused(true);
-                        transitionFSM('AI_SPEAKING');
-                    });
-                    simli.on('silent', () => {
-                        if (completionTriggeredRef.current || cleanedUpRef.current) return;
-                        if (performance.now() < simliSpeakMinEndAtRef.current) {
+                        if (simliData.is_completed) {
+                            transitionFSM('COMPLETED');
+                            teardownAll(false);
+                            onInterviewCompleteRef.current(simliData.candidate_id || candidateId);
                             return;
                         }
-                        if (simliTurnTimerRef.current) {
-                            clearTimeout(simliTurnTimerRef.current);
-                            simliTurnTimerRef.current = null;
+                        if (simliData.position) setResolvedPosition(simliData.position);
+                        setMaxQuestions(simliData.max_questions || 12);
+                        if (simliData.current_stage) {
+                            setCurrentStage(simliData.current_stage);
+                            onStageChangeRef.current?.(simliData.current_stage);
                         }
-                        if (fsmRef.current === 'AI_SPEAKING') {
-                            transitionFSM('LISTENING');
-                            setSttPaused(isMutedRef.current);
-                            scheduleIdleCheckIn();
+                        if (simliData.question_order) {
+                            currentQuestionOrderRef.current = simliData.question_order;
+                            setQuestionNumber(simliData.question_order);
                         }
-                    });
-                    simli.on('error', (detail: string) => {
-                        console.warn('Simli WebRTC error:', detail);
-                    });
 
-                    await simli.start();
-                    await attachStudioSttAndVad(stream);
+                        if (!videoRef.current || !simliAudioRef.current) {
+                            throw new Error('Video/audio elements unavailable for Simli WebRTC.');
+                        }
 
-                    if (simliData.opening_question) {
-                        appendTranscript(
-                            'ananya',
-                            simliData.opening_question,
-                            simliData.current_stage
+                        // Ensure <video> is not display:none so requestVideoFrameCallback fires immediately.
+                        videoRef.current.muted = true;
+                        videoRef.current.playsInline = true;
+                        videoRef.current.play().catch(() => {});
+                        simliAudioRef.current.play().catch(() => {});
+
+                        const simli = new SimliClient(
+                            simliData.session_token,
+                            videoRef.current,
+                            simliAudioRef.current,
+                            null,
+                            LogLevel.ERROR,
+                            'livekit'
                         );
-                        await speakInSimliMode(simliData.opening_question);
-                    } else {
-                        await runAnanyaTurn(undefined);
+                        simliClientRef.current = simli;
+
+                        simli.on('speaking', () => {
+                            if (sessionEpochRef.current !== epoch) return;
+                            clearTurnTimers();
+                            setSttPaused(true);
+                            transitionFSM('AI_SPEAKING');
+                            if (simliRemainingMsRef.current > 0) {
+                                simliSpeakMinEndAtRef.current = Math.max(
+                                    simliSpeakMinEndAtRef.current,
+                                    performance.now() + Math.max(400, simliRemainingMsRef.current - 150)
+                                );
+                            }
+                        });
+                        simli.on('silent', () => {
+                            if (
+                                sessionEpochRef.current !== epoch ||
+                                completionTriggeredRef.current ||
+                                !simliStreamingDoneRef.current
+                            ) {
+                                return;
+                            }
+                            if (performance.now() < simliSpeakMinEndAtRef.current) {
+                                return;
+                            }
+                            if (simliTurnTimerRef.current) {
+                                clearTimeout(simliTurnTimerRef.current);
+                                simliTurnTimerRef.current = null;
+                            }
+                            if (fsmRef.current === 'AI_SPEAKING') {
+                                transitionFSM('LISTENING');
+                                if (simliEchoGuardTimerRef.current) {
+                                    clearTimeout(simliEchoGuardTimerRef.current);
+                                }
+                                simliEchoGuardTimerRef.current = setTimeout(() => {
+                                    simliEchoGuardTimerRef.current = null;
+                                    if (sessionEpochRef.current === epoch && fsmRef.current === 'LISTENING') {
+                                        setSttPaused(isMutedRef.current);
+                                        scheduleIdleCheckIn();
+                                    }
+                                }, 220);
+                            }
+                        });
+                        simli.on('error', (detail: string) => {
+                            console.warn('Simli WebRTC error:', detail);
+                        });
+                        simli.on('stop', () => {
+                            if (sessionEpochRef.current !== epoch || completionTriggeredRef.current) {
+                                return;
+                            }
+                            if (simliClientRef.current === simli) {
+                                simliClientRef.current = null;
+                            }
+                            if (fsmRef.current !== 'COMPLETED' && fsmRef.current !== 'ERROR') {
+                                setErrorState({
+                                    title: 'Live video session ended',
+                                    message:
+                                        'The live talking-head stream ended (session timeout). Click Retry Live Video to resume.',
+                                    allowTextFallback: true,
+                                });
+                                transitionFSM('ERROR');
+                                setSttPaused(true);
+                            }
+                        });
+
+                        await simli.start();
+                        if (sessionEpochRef.current !== epoch) {
+                            simli.stop().catch(() => {});
+                            return;
+                        }
+
+                        const lkRoom = (
+                            simli as unknown as {
+                                connection?: {
+                                    pc?: {
+                                        startAudio?: () => Promise<void>;
+                                        canPlaybackAudio?: boolean;
+                                        on?: (ev: string, cb: (canPlay?: boolean) => void) => void;
+                                    };
+                                };
+                            }
+                        )?.connection?.pc;
+                        if (lkRoom) {
+                            const unlockSimliAudio = async () => {
+                                await lkRoom.startAudio?.();
+                                if (simliAudioRef.current) {
+                                    simliAudioRef.current.muted = false;
+                                    simliAudioRef.current.volume = 1.0;
+                                    await simliAudioRef.current.play().catch(() => {});
+                                }
+                                setAudioBlocked(false);
+                            };
+                            lkRoom.on?.('audioPlaybackChanged', (canPlay) => {
+                                if (canPlay === false) {
+                                    setAudioBlocked(true);
+                                    pendingAudioUnlockRef.current = unlockSimliAudio;
+                                } else if (canPlay === true) {
+                                    setAudioBlocked(false);
+                                }
+                            });
+                            if (lkRoom.canPlaybackAudio === false) {
+                                setAudioBlocked(true);
+                                pendingAudioUnlockRef.current = unlockSimliAudio;
+                            }
+                        }
+
+                        await attachStudioSttAndVad(stream, epoch);
+                        if (sessionEpochRef.current !== epoch) return;
+
+                        if (simliData.opening_question) {
+                            appendTranscript(
+                                'ananya',
+                                simliData.opening_question,
+                                simliData.current_stage
+                            );
+                            await speakInSimliMode(simliData.opening_question, epoch);
+                        } else {
+                            await runAnanyaTurn(undefined);
+                        }
+                        return;
+                    } catch (simliErr) {
+                        lastSimliErr = simliErr;
+                        if (simliClientRef.current) {
+                            simliClientRef.current.stop().catch(() => {});
+                            simliClientRef.current = null;
+                        }
+                        if (sessionEpochRef.current !== epoch) return;
+                        console.warn(`Simli attempt ${attempt} failed:`, simliErr);
+                        if (attempt < 2) {
+                            await new Promise((r) => setTimeout(r, 900));
+                        }
                     }
-                    return;
-                } catch (simliErr) {
-                    if (simliClientRef.current) {
-                        simliClientRef.current.stop().catch(() => {});
-                        simliClientRef.current = null;
-                    }
-                    console.warn('Simli WebRTC unavailable, falling back to Studio Mode:', simliErr);
-                    await startStudioSession(
-                        stream,
-                        'Simli session unavailable — running Photographic Studio mode.'
-                    );
-                    return;
                 }
+
+                const errMsg =
+                    lastSimliErr instanceof Error
+                        ? lastSimliErr.message
+                        : typeof lastSimliErr === 'string'
+                          ? lastSimliErr
+                          : 'Could not establish live talking-head video stream.';
+                throw new ProviderUnavailableError(
+                    `Live talking-head video connection failed (${errMsg}). Click Retry Live Video or continue in Voice-Only mode.`,
+                    503,
+                    true,
+                    []
+                );
             }
 
             try {
@@ -1163,6 +1359,7 @@ export default function LiveAvatarStage({
                     candidateId,
                     secureToken,
                 });
+                if (sessionEpochRef.current !== epoch) return;
                 sessionMetaRef.current = {
                     sessionId: avatarSession.session_id,
                     sessionToken: avatarSession.session_token,
@@ -1171,7 +1368,7 @@ export default function LiveAvatarStage({
                 setMaxQuestions(avatarSession.max_questions || 12);
                 if (avatarSession.current_stage) {
                     setCurrentStage(avatarSession.current_stage);
-                    onStageChange?.(avatarSession.current_stage);
+                    onStageChangeRef.current?.(avatarSession.current_stage);
                 }
                 if (avatarSession.question_order) {
                     currentQuestionOrderRef.current = avatarSession.question_order;
@@ -1205,8 +1402,9 @@ export default function LiveAvatarStage({
                     dg.setPaused(true);
                     await dg.connect();
                 } else {
-                    await attachStudioSttAndVad(stream);
+                    await attachStudioSttAndVad(stream, epoch);
                 }
+                if (sessionEpochRef.current !== epoch) return;
 
                 const session = new LiveAvatarSession(avatarSession.session_token, {
                     apiUrl: avatarSession.liveavatar_api_url,
@@ -1215,6 +1413,7 @@ export default function LiveAvatarStage({
                 sessionRef.current = session;
 
                 session.on(SessionEvent.SESSION_STREAM_READY, () => {
+                    if (sessionEpochRef.current !== epoch) return;
                     if (videoRef.current) {
                         session.attach(videoRef.current);
                         videoRef.current.muted = false;
@@ -1234,33 +1433,39 @@ export default function LiveAvatarStage({
                 });
 
                 session.on(AgentEventsEnum.AVATAR_SPEAK_STARTED, () => {
+                    if (sessionEpochRef.current !== epoch) return;
                     clearTurnTimers();
                     setSttPaused(true);
                     transitionFSM('AI_SPEAKING');
                 });
 
                 session.on(AgentEventsEnum.AVATAR_SPEAK_ENDED, () => {
-                    if (completionTriggeredRef.current) return;
+                    if (sessionEpochRef.current !== epoch || completionTriggeredRef.current) return;
                     transitionFSM('LISTENING');
                     setSttPaused(isMutedRef.current);
                     scheduleIdleCheckIn();
                 });
 
                 session.on(SessionEvent.SESSION_DISCONNECTED, () => {
-                    if (!cleanedUpRef.current && fsmRef.current !== 'COMPLETED') {
+                    if (sessionEpochRef.current === epoch && fsmRef.current !== 'COMPLETED') {
                         setErrorState({
                             title: 'Video stream ended',
                             message:
-                                'The live interview connection closed. Click Retry Connection to reconnect.',
+                                'The live interview connection closed. Click Retry Live Video to reconnect.',
+                            allowTextFallback: true,
                         });
                         transitionFSM('ERROR');
                     }
                 });
 
                 await session.start();
+                if (sessionEpochRef.current !== epoch) {
+                    session.stop().catch(() => {});
+                    return;
+                }
                 if (stream) {
                     try {
-                        await vad.start();
+                        await vadStartRef.current();
                     } catch (vadErr) {
                         console.warn('Silero VAD unavailable:', vadErr);
                     }
@@ -1279,11 +1484,8 @@ export default function LiveAvatarStage({
                     void endAvatarSession({ sessionId, sessionToken }, false);
                     sessionMetaRef.current = { sessionId: null, sessionToken: null };
                 }
-                console.warn('LiveAvatar/Deepgram unavailable, falling back to Studio Mode:', liveErr);
-                await startStudioSession(
-                    stream,
-                    'Studio Neural Voice & Lip-Sync mode active.'
-                );
+                if (sessionEpochRef.current !== epoch) return;
+                throw liveErr;
             }
         },
         [
@@ -1291,27 +1493,25 @@ export default function LiveAvatarStage({
             attachStudioSttAndVad,
             candidateId,
             clearTurnTimers,
-            onInterviewComplete,
-            onStageChange,
             runAnanyaTurn,
             scheduleIdleCheckIn,
             scheduleSmartPause,
             secureToken,
-            selectedPersona,
             setSttPaused,
             speakInSimliMode,
-            startStudioSession,
             teardownAll,
             transitionFSM,
-            vad,
         ]
     );
 
     const handleStartInterview = useCallback(async () => {
+        teardownAll(false);
+        const epoch = sessionEpochRef.current;
         setErrorState(null);
         setModeNotice(null);
-        cleanedUpRef.current = false;
         completionTriggeredRef.current = false;
+        activeModeRef.current = 'simli';
+        setActiveMode('simli');
         transitionFSM('CONNECTING');
 
         try {
@@ -1321,68 +1521,156 @@ export default function LiveAvatarStage({
                     .webkitAudioContext;
             if (AudioCtx) {
                 const ctx = new AudioCtx();
-                await ctx.resume();
+                await ctx.resume().catch(() => {});
+                if (sessionEpochRef.current !== epoch) {
+                    ctx.close().catch(() => {});
+                    return;
+                }
                 audioUnlockCtxRef.current = ctx;
             }
         } catch {
             // Continue
         }
 
-        try {
-            if (!micStreamRef.current) {
-                micStreamRef.current = await navigator.mediaDevices.getUserMedia({
+        let streamForSession: MediaStream | null = micStreamRef.current;
+        if (!streamForSession) {
+            try {
+                streamForSession = await navigator.mediaDevices.getUserMedia({
                     audio: {
                         echoCancellation: true,
                         noiseSuppression: true,
                         autoGainControl: true,
                     },
                 });
+                if (sessionEpochRef.current !== epoch) {
+                    streamForSession.getTracks().forEach((t) => t.stop());
+                    return;
+                }
+                micStreamRef.current = streamForSession;
+            } catch {
+                if (sessionEpochRef.current !== epoch) return;
+                // Auto-start cleanly in text+voice mode even if mic isn't granted yet
+                streamForSession = null;
             }
-        } catch {
-            setErrorState({
-                title: 'Microphone access required',
-                message:
-                    'Please allow microphone access in your browser settings to speak with Ananya Sharma, or continue by typing your answers.',
-                allowTextFallback: true,
-            });
-            transitionFSM('ERROR');
-            return;
         }
 
         try {
-            await connectWithCapabilities(micStreamRef.current);
+            await connectWithCapabilities(
+                streamForSession,
+                epoch,
+                streamForSession
+                    ? undefined
+                    : 'Microphone access not granted — Ananya speaks automatically; allow mic or type your reply.'
+            );
         } catch (err) {
+            if (sessionEpochRef.current !== epoch) return;
             teardownAll(false);
             if (err instanceof ProviderUnavailableError) {
                 setErrorState({
-                    title: 'AI provider configuration required',
+                    title: err.missingKeys.length > 0 ? 'Live video setup required' : 'Live video connection interrupted',
                     message: err.message,
                     missingKeys: err.missingKeys,
+                    allowTextFallback: true,
                 });
             } else {
                 setErrorState({
-                    title: 'Unable to start interview session',
+                    title: 'Unable to start live video session',
                     message:
                         err instanceof Error
                             ? err.message
                             : 'Unexpected connection error.',
+                    allowTextFallback: true,
                 });
             }
             transitionFSM('ERROR');
         }
     }, [connectWithCapabilities, teardownAll, transitionFSM]);
 
+    const handleSwitchPersona = useCallback(
+        (personaId: AvatarPersonaId) => {
+            if (personaId === selectedPersonaRef.current) return;
+            selectedPersonaRef.current = personaId;
+            setSelectedPersona(personaId);
+            void handleStartInterview();
+        },
+        [handleStartInterview]
+    );
+
+    const handleStartRef = useRef(handleStartInterview);
+    handleStartRef.current = handleStartInterview;
+    const teardownRef = useRef(teardownAll);
+    teardownRef.current = teardownAll;
+
+    // StrictMode-safe auto-start on mount & clean teardown on unmount
+    useEffect(() => {
+        const onPageHide = () => teardownRef.current(true);
+        window.addEventListener('pagehide', onPageHide);
+        window.addEventListener('beforeunload', onPageHide);
+        void handleStartRef.current();
+        return () => {
+            window.removeEventListener('pagehide', onPageHide);
+            window.removeEventListener('beforeunload', onPageHide);
+            teardownRef.current(false);
+        };
+    }, []);
+
+    // Automatically unlock HTMLAudio / LiveKit WebRTC playback on the first user gesture
+    useEffect(() => {
+        if (!audioBlocked) return;
+        const unlock = () => {
+            const fn = pendingAudioUnlockRef.current;
+            if (fn) {
+                void fn()
+                    .then(() => {
+                        pendingAudioUnlockRef.current = null;
+                        setAudioBlocked(false);
+                    })
+                    .catch(() => {});
+            } else {
+                setAudioBlocked(false);
+            }
+        };
+        window.addEventListener('pointerdown', unlock, { once: true });
+        window.addEventListener('keydown', unlock, { once: true });
+        return () => {
+            window.removeEventListener('pointerdown', unlock);
+            window.removeEventListener('keydown', unlock);
+        };
+    }, [audioBlocked]);
+
     const handleStartTextOnly = useCallback(async () => {
+        teardownAll(false);
+        const epoch = sessionEpochRef.current;
         setErrorState(null);
-        cleanedUpRef.current = false;
         completionTriggeredRef.current = false;
         transitionFSM('CONNECTING');
         try {
-            await connectWithCapabilities(
-                null,
-                'Text response mode active — Ananya speaks with video lip-sync, type your reply on the right.'
+            let streamForSession: MediaStream | null = micStreamRef.current;
+            if (!streamForSession) {
+                try {
+                    streamForSession = await navigator.mediaDevices.getUserMedia({
+                        audio: {
+                            echoCancellation: true,
+                            noiseSuppression: true,
+                            autoGainControl: true,
+                        },
+                    });
+                    if (sessionEpochRef.current !== epoch) {
+                        streamForSession.getTracks().forEach((t) => t.stop());
+                        return;
+                    }
+                    micStreamRef.current = streamForSession;
+                } catch {
+                    streamForSession = null;
+                }
+            }
+            await startVoiceOnlySession(
+                streamForSession,
+                epoch,
+                'Voice-only studio active — speak naturally or type your reply on the right.'
             );
         } catch (err) {
+            if (sessionEpochRef.current !== epoch) return;
             teardownAll(false);
             setErrorState({
                 title: 'Unable to start interview session',
@@ -1390,7 +1678,7 @@ export default function LiveAvatarStage({
             });
             transitionFSM('ERROR');
         }
-    }, [connectWithCapabilities, teardownAll, transitionFSM]);
+    }, [startVoiceOnlySession, teardownAll, transitionFSM]);
 
     const handleToggleMute = useCallback(() => {
         setIsMuted((prev) => {
@@ -1483,15 +1771,15 @@ export default function LiveAvatarStage({
             }
         }
 
-        if (onFinishEarly) {
+        if (onFinishEarlyRef.current) {
             try {
-                await onFinishEarly();
+                await onFinishEarlyRef.current();
             } catch {
                 // Report page fallback still runs
             }
         }
-        onInterviewComplete(candidateId);
-    }, [candidateId, onFinishEarly, onInterviewComplete, secureToken, teardownAll, transitionFSM, typedFallback]);
+        onInterviewCompleteRef.current(candidateId);
+    }, [candidateId, secureToken, teardownAll, transitionFSM, typedFallback]);
 
     const sendUserResponse = useCallback(
         (rawText: string) => {
@@ -1560,35 +1848,48 @@ export default function LiveAvatarStage({
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                 {/* LEFT COLUMN: Ananya Video Stage + Controls + 7-Stage Pipeline */}
                 <div className={`${chatOpen ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-4`}>
-                    {/* Video / Lip-Sync Canvas Viewport */}
+                    {/* Live Neural Talking-Head Video Viewport */}
                     <div className="relative w-full aspect-video rounded-3xl overflow-hidden bg-[#060b16] border border-white/10 shadow-[0_24px_70px_rgba(0,0,0,0.65)]">
                         <video
                             ref={videoRef}
                             playsInline
                             autoPlay
                             className={`w-full h-full object-cover object-center transition-opacity duration-500 ${
-                                activeMode === 'studio'
-                                    ? 'hidden'
+                                activeMode === 'voice'
+                                    ? 'opacity-0 pointer-events-none'
                                     : fsm === 'PRE_JOIN' || fsm === 'ERROR'
                                       ? 'opacity-20'
                                       : 'opacity-100'
                             }`}
                         />
                         <audio ref={simliAudioRef} autoPlay className="hidden" />
-                        {activeMode === 'studio' && (
-                            <div
-                                className={`w-full h-full transition-opacity duration-500 ${
-                                    fsm === 'PRE_JOIN' || fsm === 'ERROR'
-                                        ? 'opacity-35'
-                                        : 'opacity-100'
-                                }`}
-                            >
-                                <StudioInterviewerCanvas
-                                    fsm={fsm}
-                                    stage={currentStage}
-                                    visemeFrame={visemeFrame}
-                                    isUserSpeaking={Boolean(activeSpeechCaption || audioLevel > 0.14)}
-                                />
+                        {activeMode === 'voice' && (
+                            <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-[#070d1d] via-[#0b1630] to-[#060b16] px-6 text-center">
+                                <div className="relative flex items-center justify-center">
+                                    <span
+                                        className={`absolute h-32 w-32 rounded-full border border-cyan-400/25 ${
+                                            fsm === 'AI_SPEAKING' ? 'animate-ping' : ''
+                                        }`}
+                                    />
+                                    <span
+                                        className={`absolute h-24 w-24 rounded-full border border-indigo-400/35 ${
+                                            fsm === 'AI_SPEAKING' ? 'animate-pulse' : ''
+                                        }`}
+                                    />
+                                    <div className="relative h-20 w-20 rounded-full bg-gradient-to-tr from-cyan-500/25 to-indigo-500/30 border border-cyan-300/40 flex items-center justify-center shadow-[0_0_40px_rgba(34,211,238,0.28)]">
+                                        <AudioLines
+                                            className={`w-8 h-8 text-cyan-300 ${
+                                                fsm === 'AI_SPEAKING' ? 'animate-pulse' : ''
+                                            }`}
+                                        />
+                                    </div>
+                                </div>
+                                <p className="mt-5 text-sm font-semibold text-white">
+                                    Ananya Sharma • Voice Interview Studio
+                                </p>
+                                <p className="mt-1 text-xs text-slate-400 max-w-sm">
+                                    {modeNotice || 'Neural voice session active'}
+                                </p>
                             </div>
                         )}
 
@@ -1643,6 +1944,28 @@ export default function LiveAvatarStage({
 
                         {/* Live subtitles stay outside the video frame so Ananya's face & lip-sync remain 100% unobstructed */}
 
+                        {/* Unobtrusive One-Tap Voice Unlocker if browser blocked autoplay before interaction */}
+                        {audioBlocked && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const fn = pendingAudioUnlockRef.current;
+                                    if (fn) {
+                                        void fn()
+                                            .then(() => {
+                                                pendingAudioUnlockRef.current = null;
+                                                setAudioBlocked(false);
+                                            })
+                                            .catch(() => {});
+                                    }
+                                }}
+                                className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-4 py-2 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs sm:text-sm shadow-lg animate-bounce cursor-pointer"
+                            >
+                                <Volume2 className="w-4 h-4" />
+                                <span>Tap to enable Ananya&apos;s voice</span>
+                            </button>
+                        )}
+
                         {/* PRE_JOIN Launch Overlay */}
                         {fsm === 'PRE_JOIN' && (
                             <div className="absolute inset-0 z-30 flex flex-col items-center justify-center p-6 text-center bg-gradient-to-b from-slate-950/80 via-[#070d1d]/85 to-slate-950/92 backdrop-blur-[2px]">
@@ -1654,36 +1977,9 @@ export default function LiveAvatarStage({
                                     Welcome, {candidateName}
                                 </h1>
                                 <p className="mt-2 text-sm text-slate-300 max-w-md">
-                                    You&apos;re joining <span className="text-white font-semibold">Ananya Sharma</span> for your{' '}
-                                    <span className="text-cyan-300 font-semibold">{resolvedPosition}</span> technical interview.
+                                    Connecting <span className="text-white font-semibold">Ananya Sharma</span> for your{' '}
+                                    <span className="text-cyan-300 font-semibold">{resolvedPosition}</span> interview...
                                 </p>
-
-                                {/* Interviewer Avatar Mode Selector */}
-                                <div className="mt-4 w-full max-w-xl grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                    {AVATAR_PERSONAS.map((persona) => {
-                                        const active = selectedPersona === persona.id;
-                                        return (
-                                            <button
-                                                key={persona.id}
-                                                type="button"
-                                                onClick={() => setSelectedPersona(persona.id)}
-                                                className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
-                                                    active
-                                                        ? 'bg-cyan-500/20 border-cyan-400 text-white shadow-sm shadow-cyan-500/25'
-                                                        : 'bg-slate-900/70 border-white/10 text-slate-300 hover:border-white/25'
-                                                }`}
-                                            >
-                                                <div className="text-[11px] font-semibold truncate">
-                                                    {persona.label}
-                                                </div>
-                                                <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                                                    {persona.subtitle}
-                                                </div>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-
                                 <button
                                     type="button"
                                     onClick={handleStartInterview}
@@ -1692,9 +1988,6 @@ export default function LiveAvatarStage({
                                     <Sparkles className="w-4 h-4" />
                                     <span>Start Interview with Ananya</span>
                                 </button>
-                                <p className="mt-3 text-xs text-slate-400">
-                                    Enables neural voice, real-time lip-sync &amp; microphone. You can also type anytime on the right.
-                                </p>
                             </div>
                         )}
 
@@ -1735,7 +2028,7 @@ export default function LiveAvatarStage({
                                         className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white text-slate-950 font-semibold text-sm hover:bg-slate-200 transition"
                                     >
                                         <RotateCcw className="w-4 h-4" />
-                                        <span>Retry Connection</span>
+                                        <span>Retry Live Video</span>
                                     </button>
                                     {errorState.allowTextFallback && (
                                         <button
@@ -1743,7 +2036,7 @@ export default function LiveAvatarStage({
                                             onClick={handleStartTextOnly}
                                             className="px-4 py-2.5 rounded-full bg-cyan-500/20 border border-cyan-400/35 text-cyan-200 text-sm font-medium hover:bg-cyan-500/30 transition"
                                         >
-                                            Continue with Text Only
+                                            Continue Voice-Only
                                         </button>
                                     )}
                                     <button
@@ -1806,28 +2099,40 @@ export default function LiveAvatarStage({
                                     <span>{isMuted ? 'Muted' : 'Mic On'}</span>
                                 </button>
 
-                                {(usingRecorderFallback || isManualRecording || Boolean(micStreamRef.current)) &&
-                                    fsm === 'LISTENING' && (
+                                {fsm === 'LISTENING' && !isMuted && Boolean(micStreamRef.current) && (
+                                    <span
+                                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold border transition ${
+                                            transcribingManual
+                                                ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-400'
+                                                : handsFreeVoiceActive
+                                                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-400 animate-pulse'
+                                                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                                        }`}
+                                    >
+                                        <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                                        <span>
+                                            {transcribingManual
+                                                ? 'Processing your answer...'
+                                                : handsFreeVoiceActive
+                                                  ? 'Hearing you speak...'
+                                                  : 'Hands-Free Mic Always On'}
+                                        </span>
+                                    </span>
+                                )}
+
+                                {usingRecorderFallback &&
+                                    fsm === 'LISTENING' &&
+                                    !isMuted &&
+                                    Boolean(micStreamRef.current) &&
+                                    isManualRecording && (
                                         <button
                                             type="button"
                                             onClick={handleToggleManualRecording}
-                                            disabled={transcribingManual || isMuted}
-                                            className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs sm:text-sm font-semibold border transition active:scale-95 ${
-                                                isManualRecording
-                                                    ? 'bg-rose-500 border-rose-400 text-white animate-pulse'
-                                                    : usingRecorderFallback
-                                                      ? 'bg-emerald-500 border-emerald-400 text-slate-950 hover:bg-emerald-400'
-                                                      : 'bg-[var(--surface-secondary)] border-[var(--border)] text-[var(--text-primary)] hover:border-emerald-400/50'
-                                            } disabled:opacity-50`}
+                                            disabled={transcribingManual}
+                                            className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs sm:text-sm font-semibold border bg-rose-500 border-rose-400 text-white animate-pulse"
                                         >
-                                            {isManualRecording ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-4 h-4 text-emerald-400" />}
-                                            <span>
-                                                {transcribingManual
-                                                    ? 'Transcribing...'
-                                                    : isManualRecording
-                                                      ? 'Stop & Send'
-                                                      : 'Record Answer'}
-                                            </span>
+                                            <Square className="w-3.5 h-3.5" />
+                                            <span>Stop &amp; Send</span>
                                         </button>
                                     )}
 
@@ -1923,15 +2228,27 @@ export default function LiveAvatarStage({
                                     Role: <strong className="text-[var(--text-primary)]">{resolvedPosition}</strong>
                                 </span>
                             </div>
-                            <div className="flex items-center gap-3">
+                            <div className="flex flex-wrap items-center gap-2">
                                 <span className="inline-flex items-center gap-1 text-emerald-500 font-semibold">
                                     <ShieldCheck className="w-3.5 h-3.5" />
                                     Proctoring Active
                                 </span>
                                 <span className="text-[var(--text-muted)]">•</span>
-                                <span className="font-mono text-[var(--secondary)]">
-                                    {modeNotice ? 'Neural Voice Studio' : 'Ananya Studio HD'}
-                                </span>
+                                <label className="inline-flex items-center gap-1.5">
+                                    <span className="text-[var(--text-muted)]">Avatar:</span>
+                                    <select
+                                        aria-label="Interviewer avatar"
+                                        value={selectedPersona}
+                                        onChange={(e) => handleSwitchPersona(e.target.value as AvatarPersonaId)}
+                                        className="bg-[var(--surface-secondary)] border border-[var(--border)] rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] focus:outline-none focus:border-cyan-400"
+                                    >
+                                        {AVATAR_PERSONAS.map((p) => (
+                                            <option key={p.id} value={p.id}>
+                                                {p.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
                             </div>
                         </div>
                     </div>
@@ -1970,10 +2287,10 @@ export default function LiveAvatarStage({
                                     </div>
                                     <div className="space-y-1">
                                         <p className="text-sm font-semibold text-[var(--text-primary)]">
-                                            Ready for Your Interview
+                                            Starting Your Interview
                                         </p>
                                         <p className="text-xs text-[var(--text-secondary)] leading-relaxed max-w-xs">
-                                            Click <strong>Start Interview with Ananya</strong> on the left. Real-time questions, your spoken answers, and text responses will appear here side by side.
+                                            Connecting automatically with <strong>Hands-Free Mic Always On</strong>. Spoken answers and text replies will appear here side by side.
                                         </p>
                                     </div>
                                 </div>

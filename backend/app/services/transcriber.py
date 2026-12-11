@@ -18,9 +18,16 @@ async def transcribe_audio(audio_file_path: str) -> str:
 
             model = genai.GenerativeModel(settings.GEMINI_MODEL)
             logger.info("Requesting transcription from Gemini...")
+            ext = os.path.splitext(audio_file_path)[1].lower()
+            mime_type = (
+                "audio/wav" if ext == ".wav"
+                else "audio/mpeg" if ext == ".mp3"
+                else "audio/ogg" if ext == ".ogg"
+                else "audio/webm"
+            )
             response = model.generate_content([
                 "Transcribe exactly what is spoken in this audio file. Do not add any extra commentary or formatting, just provide the exact transcript. If there is no clear speech, return nothing.",
-                {"mime_type": "audio/webm", "data": audio_bytes}
+                {"mime_type": mime_type, "data": audio_bytes}
             ])
             return response.text.strip()
 

@@ -226,8 +226,8 @@ async def create_simli_session(
         "handleSilence": True,
         "maxSessionLength": 900,
         "maxIdleTime": 300,
-        "streaming_width": 910,
-        "streaming_height": 512,
+        "streaming_width": 1280,
+        "streaming_height": 720,
     }
     if _is_configured(settings.SIMLI_BACKGROUND_ID):
         simli_payload["background_id"] = settings.SIMLI_BACKGROUND_ID.strip()
@@ -244,7 +244,7 @@ async def create_simli_session(
         })
 
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(18.0, connect=6.0)) as client:
             resp = await client.post(
                 token_url,
                 headers={
@@ -280,6 +280,8 @@ async def create_simli_session(
 
     raw = resp.json()
     session_token = raw.get("session_token") if isinstance(raw, dict) else None
+    if isinstance(raw, dict) and raw.get("warnings"):
+        logger.warning("Simli session warnings for face %s: %s", face_id, raw.get("warnings"))
     if not session_token:
         raise HTTPException(
             status_code=502,

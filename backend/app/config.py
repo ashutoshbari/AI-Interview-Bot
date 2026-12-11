@@ -63,10 +63,10 @@ class Settings(BaseSettings):
 
     # ── TTS (Text-to-Speech) ───────────────────────────────────────────────────
     TTS_LANGUAGE: str = "en"
-    TTS_TLD: str = "co.uk"       # Fallback gTTS accent
+    TTS_TLD: str = "co.in"       # Indian English fallback gTTS accent
     TTS_SLOW: bool = False
     TTS_VOICE: str = "en-IN-NeerjaExpressiveNeural"  # Natural Indian English female neural voice
-    TTS_RATE: str = "-4%"                            # Calm, conversational interview pace
+    TTS_RATE: str = "-2%"                            # Crisp, natural conversational interview pace
 
     # ── LiveAvatar / Simli WebRTC & Deepgram STT ──────────────────────────────
     LIVEAVATAR_API_KEY: str = ""
