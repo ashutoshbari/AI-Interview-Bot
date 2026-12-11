@@ -70,6 +70,9 @@ export const metadata: Metadata = {
   alternates: {
     canonical: SITE_URL,
   },
+  verification: {
+    google: '6M_b5jPWtREgb-InvPs1tDT8gVYhVdDruDtvN6F2fPE',
+  },
   robots: {
     index: true,
     follow: true,
