@@ -261,7 +261,10 @@ export class ProviderUnavailableError extends Error {
 
 export async function getAvatarCapabilities(): Promise<AvatarCapabilitiesResponse> {
     let lastError: unknown = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const retryDelaysMs = [2000, 4000, 6000, 8000];
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(), 15000);
         try {
             const response = await fetch(`${API_BASE}/api/avatar/capabilities`, {
                 method: 'GET',
@@ -269,7 +272,9 @@ export async function getAvatarCapabilities(): Promise<AvatarCapabilitiesRespons
                     'bypass-tunnel-reminder': 'true',
                 },
                 cache: 'no-store',
+                signal: ac.signal,
             });
+            clearTimeout(timer);
             if (response.ok) {
                 return await response.json();
             }
@@ -278,10 +283,11 @@ export async function getAvatarCapabilities(): Promise<AvatarCapabilitiesRespons
                 break;
             }
         } catch (err) {
+            clearTimeout(timer);
             lastError = err;
         }
-        if (attempt < 2) {
-            await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        if (attempt < retryDelaysMs.length) {
+            await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
         }
     }
     throw new ProviderUnavailableError(
