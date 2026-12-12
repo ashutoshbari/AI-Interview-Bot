@@ -10,7 +10,7 @@ from pathlib import Path
 
 from app.config import settings
 from app.database import create_tables
-from app.routers import candidates, interviews, reports, admin, avatar
+from app.routers import candidates, interviews, reports, admin, avatar, positions, coding, preparation, proctoring
 from app.services.health_check import health_checker
 
 logging.basicConfig(
@@ -91,6 +91,10 @@ app.include_router(interviews.router)
 app.include_router(reports.router)
 app.include_router(admin.router)
 app.include_router(avatar.router)
+app.include_router(positions.router)
+app.include_router(coding.router)
+app.include_router(preparation.router)
+app.include_router(proctoring.router)
 
 
 # ── Health endpoints ──────────────────────────────────────────────────────────

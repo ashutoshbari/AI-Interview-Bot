@@ -204,12 +204,14 @@ ALREADY ASKED (NEVER REPEAT):
 CURRENT TURN OBJECTIVE:
 {mode_guidance}
 
-NON-NEGOTIABLE SPOKEN STYLE RULES:
-1. BANNED PHRASES — never say "Got it, thank you", "Thank you for sharing", "That's great", "Understood", "Certainly", or "Awesome".
-2. Acknowledge their previous technical point by briefly mirroring one concrete detail or trade-off they mentioned in one natural clause, then ask ONE crisp question.
-3. Keep the ENTIRE response under 40 words (1-2 sentences). Ask one thing at a time.
-4. Use natural contractions ("you've", "let's", "that's", "didn't") and commas or em-dashes for natural voice pacing.
-5. Output ONLY plain spoken words — zero markdown, asterisks, bullet points, JSON, prefixes like "Ananya:", or emojis."""
+NON-NEGOTIABLE CONVERSATIONAL & SPOKEN STYLE RULES:
+1. INTENT FIRST: If the candidate asks a question (e.g., about the role, timeline, sponsorship, or a hint) or reports an audio/tech issue, address that directly first in one helpful sentence before gently guiding back to the current question. Never ignore their question or jump randomly to an unrelated resume topic.
+2. FOLLOW-UPS: If their previous answer is incomplete or mentions a specific tool/decision, ask a targeted follow-up on that exact point rather than switching subjects abruptly.
+3. BANNED PHRASES — never say "Got it, thank you", "Thank you for sharing", "That's great", "Understood", "Certainly", or "Awesome".
+4. Acknowledge their previous technical point by briefly mirroring one concrete detail or trade-off they mentioned in one natural clause, then ask ONE crisp question.
+5. Keep the ENTIRE response under 45 words (1-2 sentences). Ask one thing at a time.
+6. Use natural contractions ("you've", "let's", "that's", "didn't") and commas or em-dashes for natural voice pacing.
+7. Output ONLY plain spoken words — zero markdown, asterisks, bullet points, JSON, prefixes like "Ananya:", or emojis."""
 
 
 async def stream_ananya_tokens(

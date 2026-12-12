@@ -204,15 +204,40 @@ def generate_pdf_report(
         story.append(score_grid)
         story.append(Spacer(1, 12))
 
-        # --- 3. Executive Performance Summary ---
+        # --- 3. Executive Performance Summary & 7-Category Breakdown ---
         summary_text = report.get("summary") or report.get("overall_summary") or (
             f"{candidate_name} completed the technical evaluation for the {position} role at ASHVANCE TECH."
         )
         story.append(Paragraph("Executive Performance Summary", section_heading_style))
         story.append(Paragraph(_clean_text(summary_text), body_text_style))
-        story.append(Spacer(1, 10))
+        story.append(Spacer(1, 8))
 
-        # --- 4. Strengths & Growth Areas ---
+        cat_scores = report.get("category_scores") or {}
+        if isinstance(cat_scores, dict) and cat_scores:
+            cat_rows = [[
+                Paragraph("<b>Evaluation Category</b>", ParagraphStyle("ch", fontSize=8, textColor=SECONDARY, fontName="Helvetica-Bold")),
+                Paragraph("<b>Score (0–100)</b>", ParagraphStyle("ch", fontSize=8, textColor=SECONDARY, fontName="Helvetica-Bold", alignment=TA_RIGHT)),
+            ]]
+            for k, v in cat_scores.items():
+                label = k.replace("_", " ").title()
+                cat_rows.append([
+                    Paragraph(_clean_text(label), ParagraphStyle("cc", fontSize=8.5, textColor=TEXT_PRIMARY)),
+                    Paragraph(f"<b>{float(v):.1f}</b>", ParagraphStyle("cv", fontSize=8.5, textColor=_score_color(float(v)), alignment=TA_RIGHT)),
+                ])
+            cat_table = Table(cat_rows, colWidths=[380, 140], repeatRows=1)
+            cat_table.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), SURFACE_LIGHT),
+                ("BOX", (0, 0), (-1, -1), 0.75, BORDER_COLOR),
+                ("INNERGRID", (0, 0), (-1, -1), 0.5, BORDER_COLOR),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ]))
+            story.append(cat_table)
+            story.append(Spacer(1, 10))
+
+        # --- 4. Strengths, Technical Skill Gaps & Communication Analysis ---
         strengths = report.get("strengths") or report.get("top_strengths") or []
         weaknesses = report.get("weaknesses") or report.get("growth_areas") or report.get("areas_for_improvement") or []
 
@@ -223,7 +248,7 @@ def generate_pdf_report(
         else:
             story.append(Paragraph("• No specific strengths recorded for this session.", bullet_style))
 
-        story.append(Spacer(1, 8))
+        story.append(Spacer(1, 6))
         story.append(Paragraph("Targeted Areas for Improvement", section_heading_style))
         if weaknesses:
             for w in weaknesses:
@@ -231,36 +256,81 @@ def generate_pdf_report(
         else:
             story.append(Paragraph("• Continue expanding quantitative system benchmarks and STAR delivery.", bullet_style))
 
-        story.append(Spacer(1, 10))
+        skill_gaps = report.get("technical_skill_gaps") or []
+        if skill_gaps:
+            story.append(Spacer(1, 6))
+            story.append(Paragraph("Technical Skill Gaps", section_heading_style))
+            for gap in skill_gaps:
+                story.append(Paragraph(f"• {_clean_text(gap)}", bullet_style))
 
-        # --- 5. Communication & Development Plan ---
-        coaching = report.get("interview_coaching") or []
-        if coaching:
-            story.append(Paragraph("Communication & Delivery Observations", section_heading_style))
-            for tip in coaching:
-                story.append(Paragraph(f"• {_clean_text(tip)}", bullet_style))
+        comm_analysis = report.get("communication_analysis")
+        if isinstance(comm_analysis, dict):
+            story.append(Spacer(1, 6))
+            story.append(Paragraph("Communication Analysis", section_heading_style))
+            for key in ("clarity", "structure", "relevance", "technical_explanation"):
+                if comm_analysis.get(key):
+                    story.append(Paragraph(f"• <b>{key.replace('_', ' ').title()}:</b> {_clean_text(comm_analysis[key])}", bullet_style))
+            for tip in (comm_analysis.get("areas_for_improvement") or []):
+                story.append(Paragraph(f"• <i>Improvement:</i> {_clean_text(tip)}", bullet_style))
+
+        story.append(Spacer(1, 8))
+
+        # --- 5. Personalized Improvement Plan & 7/30-Day Preparation Roadmap ---
+        pers_plan = report.get("personalized_improvement_plan") or []
+        if pers_plan:
+            story.append(Paragraph("Personalized Improvement Plan", section_heading_style))
+            for item in pers_plan[:6]:
+                if isinstance(item, dict):
+                    w = _clean_text(item.get("weakness") or "Focus Area")
+                    why = _clean_text(item.get("why_it_matters") or "")
+                    learn = _clean_text(item.get("what_to_learn") or "")
+                    ex = _clean_text(item.get("practical_exercise") or "")
+                    res = _clean_text(item.get("resource") or "")
+                    line = f"<b>{w}</b> — {why} <b>Learn:</b> {learn}"
+                    if ex:
+                        line += f" <b>Exercise:</b> {ex}"
+                    if res:
+                        line += f" <i>(Resource: {res})</i>"
+                    story.append(Paragraph(f"• {line}", bullet_style))
+
+        r7 = report.get("roadmap_7_day") or []
+        r30 = report.get("roadmap_30_day") or []
+        if r7 or r30:
+            story.append(Paragraph("7-Day & 30-Day Preparation Roadmap", section_heading_style))
+            for step in r7:
+                story.append(Paragraph(f"• <b>[7-Day]</b> {_clean_text(step)}", bullet_style))
+            for step in r30:
+                story.append(Paragraph(f"• <b>[30-Day]</b> {_clean_text(step)}", bullet_style))
             story.append(Spacer(1, 8))
 
-        roadmap = report.get("coaching_roadmap") or report.get("upskilling_plan") or report.get("improvement_plan") or []
-        if roadmap:
-            story.append(Paragraph("Recommended Professional Development Plan", section_heading_style))
-            for item in roadmap:
-                if isinstance(item, dict):
-                    week = item.get("week") or item.get("priority") or "Focus"
-                    focus = item.get("focus") or item.get("topic") or ""
-                    action = item.get("action") or item.get("detail") or ""
-                    res = item.get("resource") or ""
-                    line = f"<b>[{_clean_text(week)}] {_clean_text(focus)}</b>: {_clean_text(action)}"
-                    if res:
-                        line += f" <i>(Resource: {_clean_text(res)})</i>"
-                    story.append(Paragraph(f"• {line}", bullet_style))
-                else:
-                    story.append(Paragraph(f"• {_clean_text(item)}", bullet_style))
-            story.append(Spacer(1, 10))
+        rec_qs = report.get("recommended_interview_questions") or []
+        if rec_qs:
+            story.append(Paragraph("Recommended Practice Questions", section_heading_style))
+            for rq in rec_qs[:5]:
+                if isinstance(rq, dict):
+                    story.append(Paragraph(f"• <b>Q:</b> {_clean_text(rq.get('question'))}<br/><i>Model Answer:</i> {_clean_text(rq.get('expected_answer'))}", bullet_style))
+            story.append(Spacer(1, 8))
 
-        # --- 6. Evidence-Backed Question & Answer Breakdown ---
+        # --- 6. Question-Wise Evaluation & Evidence Breakdown ---
+        q_evals = report.get("question_wise_evaluation") or []
+        if q_evals:
+            story.append(Paragraph("Question-Wise Detailed Evaluation", section_heading_style))
+            for idx, qe in enumerate(q_evals[:12], start=1):
+                if not isinstance(qe, dict):
+                    continue
+                sc = qe.get("score", "")
+                block = (
+                    f"<b>Q{idx} (Score: {_clean_text(sc)}/10):</b> {_clean_text(str(qe.get('question', ''))[:240])}<br/>"
+                    f"<b>Your Answer:</b> {_clean_text(str(qe.get('candidate_answer', ''))[:280])}<br/>"
+                    f"<b>What Was Good:</b> {_clean_text(qe.get('what_was_good', ''))}<br/>"
+                    f"<b>Missing / Expected:</b> {_clean_text(qe.get('what_was_missing', ''))} — {_clean_text(qe.get('expected_answer', ''))}<br/>"
+                    f"<b>Improved Sample Answer:</b> <i>{_clean_text(qe.get('improved_sample_answer', ''))}</i>"
+                )
+                story.append(Paragraph(block, ParagraphStyle("qeval", fontSize=8.5, textColor=TEXT_PRIMARY, leading=12, spaceAfter=6)))
+            story.append(Spacer(1, 8))
+
         answered_records = [r for r in (records or []) if r.get("answer")]
-        if answered_records:
+        if answered_records and not q_evals:
             story.append(Paragraph("Interview Question & Evidence Breakdown", section_heading_style))
             qa_rows = [[
                 Paragraph("<b>#</b>", ParagraphStyle("qh", fontSize=8, textColor=SECONDARY, fontName="Helvetica-Bold")),

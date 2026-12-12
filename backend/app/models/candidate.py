@@ -31,3 +31,8 @@ class Candidate(Base):
     copy_paste_count = Column(Integer, default=0, nullable=False)  # Anti-cheat: paste attempts
     completion_email_sent = Column(Boolean, default=False, nullable=False)  # Email deduplication
     completion_email_sent_at = Column(DateTime(timezone=True), nullable=True)
+    experience_level = Column(String(64), nullable=True)
+    experience_years = Column(Float, nullable=True)
+    job_description_text = Column(Text, nullable=True)
+    jd_match_score = Column(Float, nullable=True)
+    deletion_requested = Column(Boolean, default=False, nullable=False)

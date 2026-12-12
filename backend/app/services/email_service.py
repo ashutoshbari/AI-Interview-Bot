@@ -150,23 +150,33 @@ def _send_via_http_api(
     subject: str,
     html_body: str,
     text_body: Optional[str] = None,
+    attachment_bytes: Optional[bytes] = None,
+    attachment_filename: Optional[str] = None,
 ) -> Optional[Tuple[bool, str]]:
-    """Send email over HTTPS (port 443) via Resend or Brevo if configured."""
+    """Send email over HTTPS (port 443) via Resend or Brevo if configured (supports PDF attachments)."""
     resend_key = (getattr(settings, "RESEND_API_KEY", "") or "").strip()
     if resend_key and not resend_key.lower().startswith("your_"):
         from_addr = settings.MAIL_FROM or "onboarding@resend.dev"
+        payload: Dict = {
+            "from": f"ASHVANCE TECH <{from_addr}>",
+            "to": [to],
+            "subject": subject,
+            "html": html_body,
+            "text": text_body or "",
+        }
+        if attachment_bytes and attachment_filename:
+            payload["attachments"] = [
+                {
+                    "filename": attachment_filename,
+                    "content": base64.b64encode(attachment_bytes).decode("ascii"),
+                }
+            ]
         try:
             resp = httpx.post(
                 "https://api.resend.com/emails",
                 headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
-                json={
-                    "from": f"ASHVANCE TECH <{from_addr}>",
-                    "to": [to],
-                    "subject": subject,
-                    "html": html_body,
-                    "text": text_body or "",
-                },
-                timeout=15.0,
+                json=payload,
+                timeout=20.0,
             )
             if 200 <= resp.status_code < 300:
                 return True, f"Resend accepted ({resp.status_code})"
@@ -177,18 +187,26 @@ def _send_via_http_api(
     brevo_key = (getattr(settings, "BREVO_API_KEY", "") or "").strip()
     if brevo_key and not brevo_key.lower().startswith("your_"):
         from_addr = settings.MAIL_FROM or settings.MAIL_USERNAME
+        payload = {
+            "sender": {"name": "ASHVANCE TECH", "email": from_addr},
+            "to": [{"email": to}],
+            "subject": subject,
+            "htmlContent": html_body,
+            "textContent": text_body or "",
+        }
+        if attachment_bytes and attachment_filename:
+            payload["attachment"] = [
+                {
+                    "name": attachment_filename,
+                    "content": base64.b64encode(attachment_bytes).decode("ascii"),
+                }
+            ]
         try:
             resp = httpx.post(
                 "https://api.brevo.com/v3/smtp/email",
                 headers={"api-key": brevo_key, "Content-Type": "application/json"},
-                json={
-                    "sender": {"name": "ASHVANCE TECH", "email": from_addr},
-                    "to": [{"email": to}],
-                    "subject": subject,
-                    "htmlContent": html_body,
-                    "textContent": text_body or "",
-                },
-                timeout=15.0,
+                json=payload,
+                timeout=20.0,
             )
             if 200 <= resp.status_code < 300:
                 return True, f"Brevo accepted ({resp.status_code})"
@@ -278,10 +296,16 @@ def _send_email_sync(
     start_time = time.time()
     domain = to.split("@")[-1] if "@" in to else "unknown"
 
-    if not attachment_bytes:
-        http_res = _send_via_http_api(to=to, subject=subject, html_body=html_body, text_body=text_body)
-        if http_res is not None:
-            return http_res
+    http_res = _send_via_http_api(
+        to=to,
+        subject=subject,
+        html_body=html_body,
+        text_body=text_body,
+        attachment_bytes=attachment_bytes,
+        attachment_filename=attachment_filename,
+    )
+    if http_res is not None:
+        return http_res
 
     logger.info(f"[OTP_EMAIL] send_started=true target_domain={domain} provider=smtp")
 
@@ -529,6 +553,65 @@ This is an automated email. Please do not reply.
             text_body=text_content,
             attachment_bytes=pdf_bytes,
             attachment_filename=filename
+        )
+
+    def send_admin_completion_notification(
+        self,
+        candidate_name: str,
+        candidate_email: Optional[str],
+        position: str,
+        experience: str,
+        overall_score: float,
+        status: str,
+        jd_match_score: Optional[float] = None,
+        report_url: Optional[str] = None,
+        pdf_bytes: Optional[bytes] = None,
+    ) -> Tuple[bool, str]:
+        """Notify ASHVANCE TECH administrator after a candidate completes an interview."""
+        admin_email = (getattr(settings, "ADMIN_EMAIL", "") or getattr(settings, "INTERVIEWER_EMAIL", "") or "ashutoshbariofficial@gmail.com").strip()
+        clean_name = (candidate_name or "Candidate").strip()
+        subject = f"ASHVANCE TECH Admin Alert — Interview Completed: {clean_name} ({position})"
+        jd_line = f"{round(jd_match_score, 1)}%" if jd_match_score is not None else "N/A (Resume-only)"
+        link_line = report_url or f"{settings.FRONTEND_URL.rstrip('/')}/dashboard"
+
+        text_content = (
+            f"ASHVANCE TECH — Admin Interview Notification\n\n"
+            f"Candidate: {clean_name}\n"
+            f"Email: {candidate_email or 'Not provided'}\n"
+            f"Position: {position}\n"
+            f"Experience: {experience}\n"
+            f"Interview Score: {overall_score}/100\n"
+            f"Status: {status}\n"
+            f"Resume-JD Match: {jd_line}\n"
+            f"Report Link: {link_line}\n"
+        )
+        html_content = f"""<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#0B0F1A;font-family:Segoe UI,Arial,sans-serif;color:#F8FAFC;">
+  <div style="max-width:600px;margin:0 auto;background:#0F172A;border:1px solid #334155;border-radius:14px;padding:28px;">
+    <h2 style="margin:0 0 6px;color:#FFFFFF;">ASHVANCE TECH — Interview Completed</h2>
+    <p style="margin:0 0 20px;color:#38BDF8;font-size:12px;font-weight:700;text-transform:uppercase;">Smart Interview AI Admin Alert</p>
+    <table width="100%" cellpadding="6" style="border-collapse:collapse;font-size:14px;color:#E2E8F0;">
+      <tr><td style="color:#94A3B8;">Candidate</td><td><strong>{clean_name}</strong></td></tr>
+      <tr><td style="color:#94A3B8;">Email</td><td>{candidate_email or 'N/A'}</td></tr>
+      <tr><td style="color:#94A3B8;">Position</td><td>{position}</td></tr>
+      <tr><td style="color:#94A3B8;">Experience</td><td>{experience}</td></tr>
+      <tr><td style="color:#94A3B8;">Interview Score</td><td><strong style="color:#10B981;">{overall_score} / 100</strong></td></tr>
+      <tr><td style="color:#94A3B8;">Status</td><td>{status}</td></tr>
+      <tr><td style="color:#94A3B8;">Resume-JD Match</td><td>{jd_line}</td></tr>
+    </table>
+    <p style="margin:20px 0 0;"><a href="{link_line}" style="display:inline-block;padding:10px 18px;background:#4F46E5;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:700;">Open Report / Dashboard</a></p>
+  </div>
+</body>
+</html>"""
+        filename = f"ASHVANCE_TECH_Report_{clean_name.replace(' ', '_')}.pdf" if pdf_bytes else None
+        return _send_email_sync(
+            to=admin_email,
+            subject=subject,
+            html_body=html_content,
+            text_body=text_content,
+            attachment_bytes=pdf_bytes,
+            attachment_filename=filename,
         )
 
 

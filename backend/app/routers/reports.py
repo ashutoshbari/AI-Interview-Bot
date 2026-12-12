@@ -89,17 +89,36 @@ async def get_report(
         records=records_dicts,
     )
 
-    # Automated Email: Completion Feedback (Strict 1-time delivery)
-    if candidate.email and not getattr(candidate, "completion_email_sent", False):
+    # Automated Email: Completion Feedback + Admin Notification (Strict 1-time delivery)
+    if not getattr(candidate, "completion_email_sent", False):
         candidate.completion_email_sent = True
         candidate.completion_email_sent_at = datetime.datetime.now(datetime.timezone.utc)
+        if candidate.email:
+            background_tasks.add_task(
+                email_manager.send_completion_email,
+                email=candidate.email,
+                name=candidate.name,
+                position=candidate.position or "Software Engineer",
+                report=report,
+                pdf_bytes=pdf_bytes,
+            )
+        from app.config import settings as _settings
+        report_link = (
+            f"{_settings.FRONTEND_URL.rstrip('/')}/report/{candidate.secure_token}"
+            if candidate.secure_token
+            else f"{_settings.FRONTEND_URL.rstrip('/')}/dashboard"
+        )
         background_tasks.add_task(
-            email_manager.send_completion_email,
-            email=candidate.email,
-            name=candidate.name,
+            email_manager.send_admin_completion_notification,
+            candidate_name=candidate.name,
+            candidate_email=candidate.email,
             position=candidate.position or "Software Engineer",
-            report=report,
-            pdf_bytes=pdf_bytes
+            experience=getattr(candidate, "experience_level", None) or "Not specified",
+            overall_score=float(overall),
+            status="COMPLETED",
+            jd_match_score=None,
+            report_url=report_link,
+            pdf_bytes=pdf_bytes,
         )
 
     await db.commit()

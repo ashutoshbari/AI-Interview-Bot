@@ -1,18 +1,28 @@
 'use client';
 
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
-import { registerCandidate, sendOTP } from '@/lib/api';
+import api, { registerCandidate, sendOTP } from '@/lib/api';
 
 const TARGET_POSITIONS = [
   'Software Engineer',
+  'Python Developer',
+  'Java Developer',
   'Frontend Developer',
   'Backend Developer',
-  'Full Stack Engineer',
+  'Full Stack Developer',
+  'AI Engineer',
+  'Machine Learning Engineer',
   'Data Scientist',
-  'DevOps & Cloud Engineer',
+  'DevOps Engineer',
+  'UI/UX Designer',
+  'Business Analyst',
+  'Product Manager',
+  'QA Engineer',
 ];
+
+const EXPERIENCE_LEVELS = ['Fresher', 'Junior (1-2 yrs)', 'Mid-level (2-5 yrs)', 'Senior (5+ yrs)'];
 
 export default function HomeRegistrationClient() {
   const router = useRouter();
@@ -24,11 +34,31 @@ export default function HomeRegistrationClient() {
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
   const [position, setPosition] = useState('Software Engineer');
+  const [allPositions, setAllPositions] = useState<string[]>(TARGET_POSITIONS);
+  const [showPosDropdown, setShowPosDropdown] = useState(false);
+  const [experienceLevel, setExperienceLevel] = useState('Fresher');
+  const [experienceYears, setExperienceYears] = useState('0');
+  const [showJdEditor, setShowJdEditor] = useState(false);
+  const [jobDescription, setJobDescription] = useState('');
   const [resume, setResume] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [progressStep, setProgressStep] = useState(0);
+
+  useEffect(() => {
+    api
+      .get<{ positions?: Array<{ title: string }> }>('/api/positions')
+      .then((res) => {
+        const titles = (res.data?.positions || []).map((p) => p.title);
+        if (titles.length > 0) setAllPositions(titles);
+      })
+      .catch(() => {});
+  }, []);
+
+  const filteredPositions = allPositions
+    .filter((p) => p.toLowerCase().includes(position.trim().toLowerCase()))
+    .slice(0, 8);
 
   const validate = () => {
     const newErrors: Record<string, string> = {};
@@ -37,9 +67,16 @@ export default function HomeRegistrationClient() {
     }
 
     const mobileClean = mobile.trim().replace(/[\s-]/g, '');
-    const mobileDigits = mobileClean.replace(/^(\+91|91)/, '').replace(/\D/g, '');
-    if (mobileDigits.length !== 10 || !['6', '7', '8', '9'].includes(mobileDigits[0])) {
-      newErrors.mobile = 'Enter a valid 10-digit Indian mobile number (starts with 6, 7, 8, or 9)';
+    if (mobileClean.startsWith('+') && !mobileClean.startsWith('+91')) {
+      const intlDigits = mobileClean.replace(/\D/g, '');
+      if (intlDigits.length < 7 || intlDigits.length > 15) {
+        newErrors.mobile = 'Enter a valid international number (7–15 digits with + country code)';
+      }
+    } else {
+      const mobileDigits = mobileClean.replace(/^(\+91|91)/, '').replace(/\D/g, '');
+      if (mobileDigits.length !== 10 || !['6', '7', '8', '9'].includes(mobileDigits[0])) {
+        newErrors.mobile = 'Enter a valid 10-digit Indian mobile (6–9) or international (+code)';
+      }
     }
 
     if (!email.trim() || !/^\S+@\S+\.\S+$/.test(email.trim())) {
@@ -98,6 +135,11 @@ export default function HomeRegistrationClient() {
       formData.append('mobile', mobile.trim());
       formData.append('email', email.trim());
       formData.append('position', position.trim() || 'Software Engineer');
+      formData.append('experience_level', experienceLevel);
+      formData.append('experience_years', String(Number(experienceYears) || 0));
+      if (jobDescription.trim().length >= 30) {
+        formData.append('job_description', jobDescription.trim());
+      }
       if (resume) formData.append('resume', resume);
 
       const candidate = await registerCandidate(formData);
@@ -327,17 +369,20 @@ export default function HomeRegistrationClient() {
               {errors.email && <p className="text-red-400 text-[10px] font-semibold">{errors.email}</p>}
             </div>
 
-            <div className="space-y-2 pt-1">
+            <div className="space-y-2 pt-1 relative">
               <label className="text-[10px] font-mono font-bold tracking-wider text-[var(--text-secondary)] uppercase block">
-                TARGET POSITION
+                TARGET POSITION (60+ ROLES)
               </label>
 
               <div className="flex flex-wrap gap-1.5 pb-1">
-                {TARGET_POSITIONS.map((pos) => (
+                {TARGET_POSITIONS.slice(0, 6).map((pos) => (
                   <button
                     type="button"
                     key={pos}
-                    onClick={() => setPosition(pos)}
+                    onClick={() => {
+                      setPosition(pos);
+                      setShowPosDropdown(false);
+                    }}
                     className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
                       position === pos
                         ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-500/30'
@@ -352,10 +397,86 @@ export default function HomeRegistrationClient() {
               <input
                 type="text"
                 value={position}
-                onChange={(e) => setPosition(e.target.value)}
+                onFocus={() => setShowPosDropdown(true)}
+                onBlur={() => setTimeout(() => setShowPosDropdown(false), 180)}
+                onChange={(e) => {
+                  setPosition(e.target.value);
+                  setShowPosDropdown(true);
+                }}
                 className="input-field text-sm font-semibold"
-                placeholder="Or enter customized position title"
+                placeholder="Search 60+ positions (e.g. Python Developer, AI Engineer, UI/UX Analyst)"
               />
+
+              {showPosDropdown && filteredPositions.length > 0 && (
+                <div className="absolute left-0 right-0 z-30 mt-1 rounded-xl border border-[var(--border)] bg-[var(--surface-card)] shadow-xl max-h-48 overflow-y-auto">
+                  {filteredPositions.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onMouseDown={() => {
+                        setPosition(p);
+                        setShowPosDropdown(false);
+                      }}
+                      className="w-full text-left px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="text-[10px] font-mono font-bold tracking-wider text-[var(--text-secondary)] uppercase block mb-1">
+                  EXPERIENCE LEVEL
+                </label>
+                <select
+                  value={experienceLevel}
+                  onChange={(e) => setExperienceLevel(e.target.value)}
+                  className="input-field text-sm font-semibold"
+                >
+                  {EXPERIENCE_LEVELS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] font-mono font-bold tracking-wider text-[var(--text-secondary)] uppercase block mb-1">
+                  TOTAL EXPERIENCE (YEARS)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={40}
+                  step={0.5}
+                  value={experienceYears}
+                  onChange={(e) => setExperienceYears(e.target.value)}
+                  className="input-field text-sm font-semibold"
+                  placeholder="e.g. 2"
+                />
+              </div>
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowJdEditor((v) => !v)}
+                className="text-xs font-semibold text-[var(--accent-cyan)] hover:underline"
+              >
+                {showJdEditor ? '− Hide Optional Job Description' : '+ Paste Optional Job Description (JD) for Skill-Gap Matching'}
+              </button>
+              {showJdEditor && (
+                <textarea
+                  value={jobDescription}
+                  onChange={(e) => setJobDescription(e.target.value)}
+                  rows={4}
+                  className="input-field text-xs mt-2"
+                  placeholder="Paste the complete Job Description here to tailor interview questions and compute your Resume-JD skill match..."
+                />
+              )}
             </div>
 
             <div className="space-y-2 pt-1">

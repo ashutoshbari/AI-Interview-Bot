@@ -14,7 +14,9 @@ from app.models.candidate import Candidate
 from app.models.interview import Interview
 from app.schemas.candidate import CandidateResponse
 from app.schemas.otp import OTPSendRequest, OTPSendResponse, OTPVerifyRequest, OTPVerifyResponse, WarningRequest, WarningResponse
-from app.services.resume_parser import extract_resume_text
+from app.services.resume_parser import extract_resume_with_metadata
+from app.services.resume_extractor import analyze_job_description, extract_structured_resume
+from app.models.platform import JobDescription, ResumeExtraction
 from app.services.email_service import email_manager
 from app.services.otp_service import otp_service
 from app.config import settings
@@ -34,14 +36,15 @@ async def register_candidate(
     mobile: str = Form(...),
     email: str = Form(None),
     position: str = Form(default="Software Engineer"),
+    experience_level: Optional[str] = Form(default=None),
+    experience_years: Optional[float] = Form(default=None),
+    job_description: Optional[str] = Form(default=None),
     resume: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Register a candidate with fast response and async resume summarization.
-
-    PERFORMANCE FIX: Resume summarization (AI call, 3-8s) now runs in the background
-    after returning the candidate record. The registration POST returns immediately.
+    Register a candidate with Indian or international mobile validation,
+    multi-page/OCR resume extraction, optional JD analysis, and async AI structuring.
     """
     import re as _re
     logger.info("--- Registration Attempt Started ---")
@@ -53,20 +56,26 @@ async def register_candidate(
         if len(name) < 2:
             raise HTTPException(status_code=400, detail="Name must be at least 2 characters long.")
 
-        # 2. Validate Indian mobile number
-        # Accept: +91XXXXXXXXXX, 91XXXXXXXXXX, or plain 10-digit starting with 6-9
+        # 2. Validate mobile number (Indian 10-digit/+91 or E.164 international +7..15 digits)
         mobile_clean = mobile.strip().replace(" ", "").replace("-", "")
-        mobile_digits = _re.sub(r'^(\+91|91)', '', mobile_clean)  # strip country code
-        mobile_digits = "".join(filter(str.isdigit, mobile_digits))
-
-        if len(mobile_digits) != 10 or mobile_digits[0] not in "6789":
-            logger.warning(f"Registration failed: Invalid Indian mobile ('{mobile}')")
-            raise HTTPException(
-                status_code=400,
-                detail="Please enter a valid Indian mobile number (10 digits, starting with 6-9)."
-            )
-        # Normalize to +91 format
-        normalized_mobile = f"+91{mobile_digits}"
+        if mobile_clean.startswith("+") and not mobile_clean.startswith("+91"):
+            intl_digits = "".join(filter(str.isdigit, mobile_clean))
+            if len(intl_digits) < 7 or len(intl_digits) > 15:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please enter a valid international mobile number (7 to 15 digits with country code).",
+                )
+            normalized_mobile = f"+{intl_digits}"
+        else:
+            mobile_digits = _re.sub(r'^(\+91|91)', '', mobile_clean)
+            mobile_digits = "".join(filter(str.isdigit, mobile_digits))
+            if len(mobile_digits) != 10 or mobile_digits[0] not in "6789":
+                logger.warning(f"Registration failed: Invalid Indian mobile ('{mobile}')")
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please enter a valid Indian mobile number (10 digits, starting with 6-9) or an international number with country code (+).",
+                )
+            normalized_mobile = f"+91{mobile_digits}"
         logger.info(f"Mobile normalized: {normalized_mobile}")
 
         # 3. Validate resume file
@@ -105,11 +114,11 @@ async def register_candidate(
             logger.error(f"File save error: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail="Server error: Could not save the uploaded file.")
 
-        # 5. Extract text from resume (fast — local PDF/DOCX parsing)
+        # 5. Extract text + metadata from all pages of resume
         try:
             from fastapi.concurrency import run_in_threadpool
-            resume_text = await run_in_threadpool(extract_resume_text, str(file_path))
-            logger.info(f"Text extracted: {len(resume_text)} chars")
+            resume_text, parse_meta = await run_in_threadpool(extract_resume_with_metadata, str(file_path))
+            logger.info(f"Text extracted: {len(resume_text)} chars via {parse_meta.get('extraction_method')}")
         except ValueError as e:
             file_path.unlink(missing_ok=True)
             raise HTTPException(status_code=422, detail=str(e))
@@ -130,9 +139,12 @@ async def register_candidate(
                 mobile=normalized_mobile,
                 email=email,
                 position=position.strip() or "Software Engineer",
+                experience_level=(experience_level or "").strip() or None,
+                experience_years=experience_years,
+                job_description_text=(job_description or "").strip() or None,
                 resume_path=str(file_path),
                 resume_text=resume_text,
-                resume_summary=None,   # Will be filled by background task
+                resume_summary=None,
                 status="NOT_STARTED",
                 secure_token=secure_token,
                 token_expires_at=token_expires_at,
@@ -146,27 +158,65 @@ async def register_candidate(
             file_path.unlink(missing_ok=True)
             raise HTTPException(status_code=500, detail="Server error: Registration DB save failed.")
 
-        # 7. Background: Summarize resume with AI (3-8s — does NOT block response)
-        async def _summarize_in_background(candidate_id: int, text: str):
-            """Run resume summarization after returning response to client."""
+        # 7. Background: Deep structured resume extraction + optional JD analysis
+        async def _process_resume_and_jd_bg(
+            candidate_id: int,
+            text: str,
+            meta: dict,
+            jd_txt: Optional[str],
+            pos: str,
+        ):
             try:
-                from app.services.summarizer import summarize_resume
-                import json as _json
                 from app.database import AsyncSessionLocal
-                logger.info(f"[BG] Starting resume summarization for candidate {candidate_id}")
-                summary_data = await summarize_resume(text)
-                summary_json = _json.dumps(summary_data)
+                structured = await extract_structured_resume(text)
+                summary_json = json.dumps(structured)
+                conf = float((structured.get("confidence_scores") or {}).get("overall", 0.85))
+                jd_analysis = None
+                if jd_txt and len(jd_txt.strip()) >= 30:
+                    jd_analysis = await analyze_job_description(jd_txt, structured, pos)
+
                 async with AsyncSessionLocal() as bg_db:
                     bg_result = await bg_db.execute(select(Candidate).where(Candidate.id == candidate_id))
-                    bg_candidate = bg_result.scalar_one_or_none()
-                    if bg_candidate:
-                        bg_candidate.resume_summary = summary_json
+                    bg_cand = bg_result.scalar_one_or_none()
+                    if bg_cand:
+                        bg_cand.resume_summary = summary_json
+                        bg_db.add(
+                            ResumeExtraction(
+                                candidate_id=candidate_id,
+                                structured_json=summary_json,
+                                confidence_score=conf,
+                                page_count=int(meta.get("page_count", 1)),
+                                extraction_method=str(meta.get("extraction_method", "hybrid")),
+                                candidate_confirmed=False,
+                            )
+                        )
+                        if jd_analysis is not None:
+                            match_val = jd_analysis.get("match_score")
+                            bg_cand.jd_match_score = float(match_val) if match_val is not None else None
+                            bg_db.add(
+                                JobDescription(
+                                    candidate_id=candidate_id,
+                                    job_title=jd_analysis.get("job_title") or pos,
+                                    raw_text=jd_txt or "",
+                                    extracted_json=json.dumps(jd_analysis),
+                                    match_score=bg_cand.jd_match_score,
+                                    matching_skills_json=json.dumps(jd_analysis.get("matching_skills") or []),
+                                    missing_skills_json=json.dumps(jd_analysis.get("missing_skills") or []),
+                                )
+                            )
                         await bg_db.commit()
-                        logger.info(f"[BG] ✅ Resume summary saved for candidate {candidate_id}")
+                        logger.info(f"[BG] ✅ Deep resume & JD extraction saved for candidate {candidate_id}")
             except Exception as exc:
-                logger.error(f"[BG] Resume summarization failed for {candidate_id}: {exc}")
+                logger.error(f"[BG] Resume/JD extraction failed for {candidate_id}: {exc}")
 
-        background_tasks.add_task(_summarize_in_background, candidate.id, resume_text)
+        background_tasks.add_task(
+            _process_resume_and_jd_bg,
+            candidate.id,
+            resume_text,
+            parse_meta,
+            job_description,
+            candidate.position or "Software Engineer",
+        )
 
         return candidate
 
@@ -367,3 +417,149 @@ async def verify_otp_by_token(
         raise HTTPException(status_code=400, detail=message)
 
     return {"verified": True, "message": message, "candidate_id": candidate.id}
+
+
+@router.get("/{candidate_id}/profile")
+async def get_candidate_profile(candidate_id: int, db: AsyncSession = Depends(get_db)):
+    """Return extracted structured resume profile, metadata, and optional JD analysis."""
+    result = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
+    candidate = result.scalar_one_or_none()
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Candidate not found")
+
+    ext_res = await db.execute(
+        select(ResumeExtraction)
+        .where(ResumeExtraction.candidate_id == candidate_id)
+        .order_by(ResumeExtraction.id.desc())
+    )
+    extraction = ext_res.scalars().first()
+
+    jd_res = await db.execute(
+        select(JobDescription)
+        .where(JobDescription.candidate_id == candidate_id)
+        .order_by(JobDescription.id.desc())
+    )
+    jd_row = jd_res.scalars().first()
+
+    structured = {}
+    if extraction and extraction.structured_json:
+        structured = json.loads(extraction.structured_json)
+    elif candidate.resume_summary:
+        try:
+            structured = json.loads(candidate.resume_summary)
+        except Exception:
+            structured = {}
+
+    return {
+        "candidate_id": candidate.id,
+        "name": candidate.name,
+        "email": candidate.email,
+        "mobile": candidate.mobile,
+        "position": candidate.position,
+        "experience_level": candidate.experience_level,
+        "experience_years": candidate.experience_years,
+        "extraction_ready": bool(structured),
+        "confidence_score": extraction.confidence_score if extraction else None,
+        "page_count": extraction.page_count if extraction else 1,
+        "extraction_method": extraction.extraction_method if extraction else "pending",
+        "candidate_confirmed": extraction.candidate_confirmed if extraction else False,
+        "structured_resume": structured,
+        "job_description": json.loads(jd_row.extracted_json) if (jd_row and jd_row.extracted_json) else None,
+        "jd_match_score": candidate.jd_match_score,
+    }
+
+
+@router.put("/{candidate_id}/profile")
+async def confirm_candidate_profile(
+    candidate_id: int,
+    payload: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Allow candidate to review, edit, and confirm extracted resume info before starting."""
+    result = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
+    candidate = result.scalar_one_or_none()
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Candidate not found")
+
+    structured = payload.get("structured_resume")
+    if isinstance(structured, dict):
+        candidate.resume_summary = json.dumps(structured)
+        ext_res = await db.execute(
+            select(ResumeExtraction)
+            .where(ResumeExtraction.candidate_id == candidate_id)
+            .order_by(ResumeExtraction.id.desc())
+        )
+        extraction = ext_res.scalars().first()
+        if extraction:
+            extraction.structured_json = json.dumps(structured)
+            extraction.candidate_confirmed = bool(payload.get("confirmed", True))
+        else:
+            db.add(
+                ResumeExtraction(
+                    candidate_id=candidate_id,
+                    structured_json=json.dumps(structured),
+                    candidate_confirmed=bool(payload.get("confirmed", True)),
+                )
+            )
+
+    if payload.get("experience_level"):
+        candidate.experience_level = str(payload["experience_level"]).strip()
+    if payload.get("experience_years") is not None:
+        candidate.experience_years = float(payload["experience_years"])
+
+    await db.commit()
+    return {"status": "confirmed", "candidate_id": candidate_id}
+
+
+@router.post("/{candidate_id}/job-description")
+async def analyze_candidate_jd(
+    candidate_id: int,
+    payload: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Analyze an optional Job Description against the candidate's extracted resume."""
+    result = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
+    candidate = result.scalar_one_or_none()
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Candidate not found")
+
+    jd_text = str(payload.get("job_description") or "").strip()
+    if len(jd_text) < 30:
+        raise HTTPException(status_code=400, detail="Please paste a complete job description (at least 30 characters).")
+
+    structured = {}
+    if candidate.resume_summary:
+        try:
+            structured = json.loads(candidate.resume_summary)
+        except Exception:
+            structured = {}
+    if not structured and candidate.resume_text:
+        structured = await extract_structured_resume(candidate.resume_text)
+        candidate.resume_summary = json.dumps(structured)
+
+    jd_analysis = await analyze_job_description(
+        jd_text=jd_text,
+        structured_resume=structured,
+        position=candidate.position or "Software Engineer",
+    )
+    match_score = jd_analysis.get("match_score")
+    candidate.job_description_text = jd_text
+    candidate.jd_match_score = float(match_score) if match_score is not None else None
+
+    jd_record = JobDescription(
+        candidate_id=candidate_id,
+        job_title=jd_analysis.get("job_title") or candidate.position,
+        raw_text=jd_text,
+        extracted_json=json.dumps(jd_analysis),
+        match_score=candidate.jd_match_score,
+        matching_skills_json=json.dumps(jd_analysis.get("matching_skills") or []),
+        missing_skills_json=json.dumps(jd_analysis.get("missing_skills") or []),
+    )
+    db.add(jd_record)
+    await db.commit()
+
+    return {
+        "candidate_id": candidate_id,
+        "jd_match_score": candidate.jd_match_score,
+        "analysis": jd_analysis,
+    }

@@ -8,14 +8,15 @@ function getRelaySecret(): string {
         process.env.MAIL_PASSWORD ||
         process.env.SMTP_PASS ||
         process.env.SMTP_PASSWORD ||
-        'enzkuvdcqfosykib';
+        '';
     return raw.replace(/\s+/g, '');
 }
 
 function verifySignature(to: string, subject: string, sig: string): boolean {
-    if (!sig) return false;
+    const secret = getRelaySecret();
+    if (!sig || !secret) return false;
     const expected = crypto
-        .createHmac('sha256', getRelaySecret())
+        .createHmac('sha256', secret)
         .update(`${to}:${subject}`)
         .digest('hex');
     const a = Buffer.from(sig);

@@ -31,8 +31,22 @@ class Settings(BaseSettings):
     NEXT_PUBLIC_API_URL: str = "http://localhost:3000"
 
     # ── Email (SMTP & HTTP Providers) ─────────────────────────────────────────
-    # Interviewer/HR email — receives alerts when candidates start/finish/abandon
-    INTERVIEWER_EMAIL: str = ""
+    # Interviewer/HR/Admin email — receives alerts when candidates complete interviews
+    INTERVIEWER_EMAIL: str = "ashutoshbariofficial@gmail.com"
+    ADMIN_EMAIL: str = "ashutoshbariofficial@gmail.com"
+    ADMIN_PASSWORD_HASH: str = ""
+    ADMIN_PASSWORD: str = ""
+    JWT_SECRET: str = ""
+    JWT_EXPIRY_HOURS: int = 12
+
+    # ── Sandboxed Code Execution & Private Storage ────────────────────────────
+    CODE_RUNNER_URL: str = ""
+    CODE_RUNNER_API_KEY: str = ""
+    S3_BUCKET: str = ""
+    S3_ENDPOINT_URL: str = ""
+    S3_ACCESS_KEY_ID: str = ""
+    S3_SECRET_ACCESS_KEY: str = ""
+    RECORDING_ENCRYPTION_KEY: str = ""
 
     # Candidate email sender settings (Gmail SMTP)
     MAIL_USERNAME: str = ""

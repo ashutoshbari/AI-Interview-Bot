@@ -39,20 +39,27 @@ async def get_db():
 
 
 async def create_tables():
-    """Create all tables on startup and apply lightweight SQLite column migrations."""
+    """Create all tables on startup and apply safe additive column migrations."""
     async with engine.begin() as conn:
         from app.models import candidate, interview  # noqa: F401
         from app.models import otp_verification      # noqa: F401
+        from app.models import platform              # noqa: F401
         await conn.run_sync(Base.metadata.create_all)
 
+        migrations = [
+            ("otp_verifications", "attempt_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("candidates", "secure_token", "VARCHAR(64)"),
+            ("candidates", "token_expires_at", "DATETIME"),
+            ("candidates", "completion_email_sent", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("candidates", "completion_email_sent_at", "DATETIME"),
+            ("candidates", "experience_level", "VARCHAR(64)"),
+            ("candidates", "experience_years", "FLOAT"),
+            ("candidates", "job_description_text", "TEXT"),
+            ("candidates", "jd_match_score", "FLOAT"),
+            ("candidates", "deletion_requested", "BOOLEAN NOT NULL DEFAULT 0"),
+        ]
+
         if "sqlite" in settings.DATABASE_URL:
-            migrations = [
-                ("otp_verifications", "attempt_count", "INTEGER NOT NULL DEFAULT 0"),
-                ("candidates", "secure_token", "VARCHAR(64)"),
-                ("candidates", "token_expires_at", "DATETIME"),
-                ("candidates", "completion_email_sent", "BOOLEAN NOT NULL DEFAULT 0"),
-                ("candidates", "completion_email_sent_at", "DATETIME"),
-            ]
             existing_cols: dict[str, set[str]] = {}
             for table, col, col_def in migrations:
                 if table not in existing_cols:
@@ -63,3 +70,9 @@ async def create_tables():
             await conn.exec_driver_sql(
                 "CREATE UNIQUE INDEX IF NOT EXISTS ix_candidates_secure_token ON candidates (secure_token)"
             )
+        else:
+            for table, col, col_def in migrations:
+                pg_def = col_def.replace("DATETIME", "TIMESTAMPTZ").replace("DEFAULT 0", "DEFAULT FALSE") if "BOOLEAN" in col_def else col_def.replace("DATETIME", "TIMESTAMPTZ")
+                await conn.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {pg_def}"
+                )

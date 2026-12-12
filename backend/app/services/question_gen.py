@@ -20,16 +20,18 @@ logger = logging.getLogger(__name__)
 client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY or "placeholder")
 
 
-# ── Interview Stage Definitions ──────────────────────────────────────────────
+# ── 9-Stage Interview Progression (Module 6) ─────────────────────────────────
 STAGE_PROGRESSION = [
     # (stage_key, display_name, min_answered_to_enter, max_questions_in_stage)
-    ("greeting",            "Greeting & Introduction",          0,  1),   # Q1: Introduction
-    ("background",          "Background & Journey",             1,  2),   # Q2-Q3: Career context
-    ("project_deep_dive",   "Project Deep Dive",                3,  2),   # Q4-Q5: Core projects
-    ("technical",           "Technical Architecture & Depth",   5,  2),   # Q6-Q7: In-depth tech
-    ("problem_solving",     "Problem Solving & Edge Cases",     7,  2),   # Q8-Q9: Scenarios & scale
-    ("behavioral",          "Behavioral & Collaboration",       9,  2),   # Q10-Q11: Leadership & teamwork
-    ("candidate_questions", "Candidate Questions & Closing",    11, 1),   # Q12: Candidate queries
+    ("greeting",            "Introduction & Background",         0,  1),
+    ("resume_based",        "Resume-Based Questions",            1,  2),
+    ("project_deep_dive",   "Project Deep Dive",                 3,  2),
+    ("core_technical",      "Core Technical Knowledge",          5,  2),
+    ("problem_solving",     "Practical Problem Solving",         7,  1),
+    ("coding",              "Coding & Programming",              8,  1),
+    ("debugging",           "Real-World Scenarios & Debugging",  9,  1),
+    ("behavioral",          "Behavioral & Communication",       10,  1),
+    ("closing",             "Candidate Questions & Closing",    11,  1),
 ]
 
 
@@ -167,6 +169,46 @@ _FALLBACK_QUESTIONS = {
         "type": "closing",
         "stage": "candidate_questions",
     },
+    "resume_based": {
+        "question": (
+            "Looking at your resume, which technical skill or framework have you used most recently, "
+            "and how did you apply it in a real project?"
+        ),
+        "type": "resume_based",
+        "stage": "resume_based",
+    },
+    "core_technical": {
+        "question": (
+            "When you build a backend API or app that many people use at once, "
+            "how do you keep it fast and prevent errors?"
+        ),
+        "type": "core_technical",
+        "stage": "core_technical",
+    },
+    "coding": {
+        "question": (
+            "Let's walk through a practical coding problem: how would you design a function to "
+            "find duplicate items efficiently in a large dataset, and what is its time complexity?"
+        ),
+        "type": "coding",
+        "stage": "coding",
+    },
+    "debugging": {
+        "question": (
+            "Suppose a production service suddenly starts failing under load or poor input quality. "
+            "How would you isolate the root cause step by step?"
+        ),
+        "type": "debugging",
+        "stage": "debugging",
+    },
+    "closing": {
+        "question": (
+            "We're at the end of our interview! Do you have any questions for me about the role "
+            "or engineering at ASHVANCE TECH?"
+        ),
+        "type": "closing",
+        "stage": "closing",
+    },
 }
 
 
@@ -229,6 +271,21 @@ STAGE_INSTRUCTIONS = {
     ),
     "candidate_questions": (
         "Ask if they have any questions about the role or the team at ASHVANCE TECH."
+    ),
+    "resume_based": (
+        "Ask a specific, grounded question about a skill, framework, or role listed on their resume or matched with the job description."
+    ),
+    "core_technical": (
+        "Ask one clear, practical technical question tailored to their experience level and the core technologies on their resume or JD."
+    ),
+    "coding": (
+        "Ask a practical coding or algorithmic problem-solving question relevant to their primary language, focusing on approach, edge cases, and complexity."
+    ),
+    "debugging": (
+        "Present a realistic production debugging or performance degradation scenario tied to their stack and ask how they would investigate and fix it."
+    ),
+    "closing": (
+        "Thank them briefly and ask if they have any questions about the role or engineering at ASHVANCE TECH."
     ),
 }
 
@@ -353,34 +410,53 @@ async def generate_next_question(candidate, history: list) -> dict:
 
 
 def _build_profile_info(candidate) -> str:
-    """Build a concise profile string from candidate's resume summary or text."""
-    profile_info = ""
+    """Build a rich grounded profile string from structured resume, position, and optional JD."""
+    parts = []
+    pos = getattr(candidate, "position", None) or "Software Engineer"
+    exp_lvl = getattr(candidate, "experience_level", None)
+    exp_yrs = getattr(candidate, "experience_years", None)
+    if exp_lvl or exp_yrs is not None:
+        parts.append(f"Declared Experience: {exp_lvl or 'N/A'} ({exp_yrs if exp_yrs is not None else 'N/A'} years)")
+
     try:
         if candidate.resume_summary:
             try:
-                summary_obj = json.loads(candidate.resume_summary)
-                if "skills" in summary_obj:
-                    profile_info = (
-                        f"Skills: {', '.join(summary_obj.get('skills', []))}\n"
-                        f"Experience: {summary_obj.get('experience_years', 'N/A')} years\n"
-                        f"Seniority: {summary_obj.get('seniority', 'N/A')}\n"
-                        f"Summary: {summary_obj.get('summary', '')}\n"
-                        f"Projects: {', '.join(summary_obj.get('top_projects', []))}"
-                    )
-                else:
-                    profile_info = candidate.resume_summary[:800]
+                s = json.loads(candidate.resume_summary)
+                skills = s.get("skills") or []
+                if not skills and isinstance(s.get("technical_skills"), dict):
+                    for vals in s["technical_skills"].values():
+                        if isinstance(vals, list):
+                            skills.extend(vals)
+                projects = s.get("projects") or []
+                proj_lines = []
+                for p in projects[:4]:
+                    if isinstance(p, dict) and p.get("name"):
+                        techs = ", ".join(p.get("technologies") or [])
+                        proj_lines.append(f"- {p['name']} ({techs}): {p.get('problem_solved') or p.get('candidate_contribution') or ''}")
+                if not proj_lines and s.get("top_projects"):
+                    proj_lines = [f"- {tp}" for tp in s["top_projects"][:4]]
+                parts.append(
+                    f"Skills: {', '.join(skills[:20])}\n"
+                    f"Experience: {s.get('total_experience_years', s.get('experience_years', 'N/A'))} years | Seniority: {s.get('seniority', 'N/A')}\n"
+                    f"Summary: {s.get('professional_summary') or s.get('summary', '')}\n"
+                    f"Projects:\n" + ("\n".join(proj_lines) if proj_lines else "None listed")
+                )
             except (json.JSONDecodeError, TypeError):
-                profile_info = str(candidate.resume_summary)[:800]
+                parts.append(str(candidate.resume_summary)[:1000])
     except AttributeError:
         pass
 
-    if not profile_info and getattr(candidate, "resume_text", None):
-        profile_info = candidate.resume_text[:1200]
+    if not parts and getattr(candidate, "resume_text", None):
+        parts.append(candidate.resume_text[:1800])
 
-    if not profile_info:
-        profile_info = f"Candidate applying for {candidate.position or 'Software Engineer'} position."
+    jd_text = getattr(candidate, "job_description_text", None)
+    if jd_text:
+        parts.append(f"Target Job Description (match={getattr(candidate, 'jd_match_score', 'N/A')}%):\n{jd_text[:1000]}")
 
-    return profile_info
+    if not parts:
+        parts.append(f"Candidate applying for {pos} position.")
+
+    return "\n\n".join(parts)
 
 
 def _format_history(answered: list) -> str:
