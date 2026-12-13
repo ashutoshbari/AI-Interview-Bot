@@ -106,8 +106,8 @@ def sanitize_spoken_turn(text: str, max_words: int = 40) -> str:
         return ""
 
     cleaned = text.replace("\r\n", " ").replace("\n", " ")
-    # Remove markdown formatting tokens
-    cleaned = re.sub(r"[*_`#>]+", "", cleaned)
+    # Remove markdown & LaTeX formatting tokens
+    cleaned = re.sub(r"[*_`#>$]+", "", cleaned)
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
     cleaned = _EMOJI_RE.sub("", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()

@@ -2277,7 +2277,8 @@ export default function LiveAvatarStage({
                         )}
                     </div>
 
-                    {/* Dedicated Control Bar Below Video (never obscures Ananya's face) */}
+                    {/* Dedicated Control Bar & Progression (collapsed on mobile Code tab so editor sits right below Ananya's compact video) */}
+                    <div className={isSplitCoding && mobileCodingView === 'code' ? 'hidden lg:block space-y-4' : 'space-y-4'}>
                     {fsm !== 'PRE_JOIN' && (
                         <>
                             {(fsm === 'AI_SPEAKING' && ananyaCaption) ||
@@ -2506,6 +2507,7 @@ export default function LiveAvatarStage({
                                 </label>
                             </div>
                         </div>
+                    </div>
                     </div>
                 </div>
 
