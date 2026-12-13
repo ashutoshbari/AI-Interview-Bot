@@ -57,8 +57,8 @@ ALLOWED_ORIGINS = [
     "https://frontend-nine-tau-65.vercel.app",   # Production Vercel URL
 ] + _extra_origins
 
-# Also build a regex to catch any Vercel preview deployments for this project
-_vercel_preview_regex = r"https://frontend-nine-tau-65.*\.vercel\.app"
+# Also build a regex to catch any Vercel preview/deployment URLs for this project
+_vercel_preview_regex = r"https://frontend-(nine-tau-65|[a-z0-9-]+-ashutoshbaris-projects).*\.vercel\.app"
 
 app.add_middleware(
     CORSMiddleware,
