@@ -57,6 +57,17 @@ async def create_tables():
             ("candidates", "job_description_text", "TEXT"),
             ("candidates", "jd_match_score", "FLOAT"),
             ("candidates", "deletion_requested", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("coding_submissions", "interview_question_order", "INTEGER"),
+            ("coding_submissions", "problem_statement", "TEXT"),
+            ("coding_submissions", "compile_error", "TEXT"),
+            ("coding_submissions", "test_results_json", "TEXT"),
+            ("coding_submissions", "execution_time_ms", "FLOAT"),
+            ("coding_submissions", "memory_used_kb", "INTEGER"),
+            ("coding_submissions", "ai_evaluation_json", "TEXT"),
+            ("coding_submissions", "status", "VARCHAR(32) NOT NULL DEFAULT 'SUBMITTED'"),
+            ("coding_submissions", "locked", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("coding_submissions", "idempotency_key", "VARCHAR(128)"),
+            ("coding_submissions", "draft_updated_at", "DATETIME"),
         ]
 
         if "sqlite" in settings.DATABASE_URL:

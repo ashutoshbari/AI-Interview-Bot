@@ -14,13 +14,15 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.database import AsyncSessionLocal, get_db
+import app.database as _database
+from app.database import get_db
 from app.models.candidate import Candidate
 from app.models.interview import Interview
+from app.models.platform import CodingSubmission
 from app.services.ananya_llm import (
     build_ananya_system_prompt,
     compute_stage_for_turn,
@@ -29,6 +31,13 @@ from app.services.ananya_llm import (
     sanitize_spoken_turn,
     stream_ananya_tokens,
 )
+from app.services.coding_integration import (
+    get_active_coding_state,
+    is_coding_enabled_for_candidate,
+    serialize_coding_submission,
+    start_or_resume_coding_round,
+)
+from app.services.coding_questions import select_problem_for_candidate
 from app.services.evaluator import evaluate_answer
 
 logger = logging.getLogger(__name__)
@@ -98,6 +107,8 @@ class ChatCompletionsRequest(BaseModel):
     question_order: Optional[int] = None
     answer_text: Optional[str] = None
     clarification_only: bool = False
+    coding_completed: bool = False
+    coding_submission_id: Optional[int] = None
 
 
 def _build_capabilities() -> Dict[str, Any]:
@@ -134,6 +145,8 @@ async def _load_candidate_bootstrap(db: AsyncSession, candidate: Candidate) -> D
     history = list(q_result.scalars().all())
     unanswered = next((h for h in history if not h.answer), None)
     answered_count = len([h for h in history if h.answer])
+    coding_enabled = is_coding_enabled_for_candidate(candidate)
+    active_coding = await get_active_coding_state(db, candidate) if coding_enabled else None
     return {
         "candidate_id": candidate.id,
         "candidate_name": candidate.name,
@@ -144,6 +157,8 @@ async def _load_candidate_bootstrap(db: AsyncSession, candidate: Candidate) -> D
         "opening_question": unanswered.question if unanswered else None,
         "question_order": unanswered.question_order if unanswered else None,
         "is_completed": candidate.status == "COMPLETED",
+        "enable_coding_interview": coding_enabled,
+        "coding_round": active_coding,
     }
 
 
@@ -652,8 +667,15 @@ async def interview_chat_completions(
             }
         )
 
+    coding_enabled = is_coding_enabled_for_candidate(candidate)
+
     # If resuming with an existing unanswered question and no user_text, replay it without generating a duplicate
-    if not user_text and target_record is not None and not target_record.answer:
+    if not user_text and not payload.coding_completed and target_record is not None and not target_record.answer:
+        active_coding = (
+            await get_active_coding_state(db, candidate)
+            if (coding_enabled and target_record.stage == "coding")
+            else None
+        )
         existing_meta = {
             "candidate_id": candidate.id,
             "answered_question_order": None,
@@ -663,6 +685,7 @@ async def interview_chat_completions(
             "is_interview_complete": False,
             "spoken_text": target_record.question,
             "evaluation": None,
+            "coding_round": active_coding,
         }
         if payload.stream:
             async def _replay_stream():
@@ -685,8 +708,21 @@ async def interview_chat_completions(
         )
 
     is_opening_turn = not history and not user_text
+    active_coding_now = (
+        await get_active_coding_state(db, candidate)
+        if (coding_enabled and not payload.coding_completed)
+        else None
+    )
+    coding_in_progress = bool(
+        active_coding_now
+        and target_record is not None
+        and target_record.stage == "coding"
+        and not target_record.answer
+        and bool(user_text)
+        and not payload.coding_completed
+    )
     clarification_mode = bool(
-        (payload.clarification_only or is_clarification_request(user_text))
+        (payload.clarification_only or is_clarification_request(user_text) or coding_in_progress)
         and target_record is not None
     )
 
@@ -697,6 +733,7 @@ async def interview_chat_completions(
     will_persist_answer = (
         bool(user_text)
         and not clarification_mode
+        and not payload.coding_completed
         and target_record is not None
         and not target_record.answer
     )
@@ -720,10 +757,44 @@ async def interview_chat_completions(
                 item.answer = user_text
                 break
 
-    stage_key, stage_display = compute_stage_for_turn(preview_history)
+    stage_key, stage_display = compute_stage_for_turn(
+        preview_history,
+        is_coding_role=coding_enabled,
+        enable_coding=coding_enabled,
+    )
     if is_closing:
         stage_key = "closing"
         stage_display = "Interview Closing"
+
+    # Load coding problem (if entering/in coding) or submitted coding solution (if coding just finished)
+    coding_problem_ctx: Optional[Dict[str, Any]] = None
+    coding_submission_ctx: Optional[Dict[str, Any]] = None
+    if coding_in_progress and active_coding_now:
+        coding_problem_ctx = active_coding_now.get("problem")
+    elif stage_key == "coding" and coding_enabled and not is_closing:
+        coding_problem_ctx = select_problem_for_candidate(candidate)
+
+    if payload.coding_completed:
+        if payload.coding_submission_id is not None:
+            sub_res = await db.execute(
+                select(CodingSubmission).where(
+                    CodingSubmission.id == payload.coding_submission_id,
+                    CodingSubmission.candidate_id == candidate.id,
+                )
+            )
+            sub_row = sub_res.scalar_one_or_none()
+        else:
+            sub_res = await db.execute(
+                select(CodingSubmission)
+                .where(
+                    CodingSubmission.candidate_id == candidate.id,
+                    CodingSubmission.locked.is_(True),
+                )
+                .order_by(desc(CodingSubmission.id))
+            )
+            sub_row = sub_res.scalars().first()
+        if sub_row is not None:
+            coding_submission_ctx = serialize_coding_submission(sub_row)
 
     system_prompt = build_ananya_system_prompt(
         candidate=candidate,
@@ -733,6 +804,9 @@ async def interview_chat_completions(
         clarification_mode=clarification_mode,
         current_question=target_record.question if target_record else None,
         is_closing=is_closing,
+        coding_problem=coding_problem_ctx,
+        coding_submission=coding_submission_ctx,
+        coding_in_progress=coding_in_progress,
     )
 
     if is_opening_turn:
@@ -740,8 +814,20 @@ async def interview_chat_completions(
             f"Start the live video interview with {candidate.name} for {candidate.position or 'Software Engineer'}. "
             "Greet them warmly and ask your first opening question."
         )
+    elif coding_in_progress:
+        turn_user_prompt = (
+            f'Candidate working in coding editor asked: "{user_text}". '
+            "Help clarify their doubt briefly without writing the solution for them."
+        )
     elif clarification_mode:
         turn_user_prompt = f'Candidate said: "{user_text}". Clarify your current question naturally.'
+    elif payload.coding_completed and coding_submission_ctx:
+        turn_user_prompt = (
+            f"Candidate just submitted their {coding_submission_ctx.get('language')} solution for "
+            f"\"{coding_submission_ctx.get('problem_title')}\" "
+            f"({coding_submission_ctx.get('passed_cases')}/{coding_submission_ctx.get('total_cases')} tests passed). "
+            "Acknowledge briefly and ask a contextual follow-up question about their actual submitted code."
+        )
     elif is_closing:
         turn_user_prompt = (
             f'Candidate just gave their final answer: "{user_text}". '
@@ -752,6 +838,8 @@ async def interview_chat_completions(
             f'Candidate answered your question "{target_record.question if target_record else ""}": '
             f'"{user_text}". Respond naturally and ask the next {stage_key} question.'
         )
+
+    turn_max_words = 58 if (stage_key == "coding" and not coding_in_progress and coding_problem_ctx) else 40
 
     # Launch answer evaluation concurrently so LLM voice streaming hits first token immediately
     eval_task: Optional[asyncio.Task] = None
@@ -778,7 +866,9 @@ async def interview_chat_completions(
             except Exception as exc:  # noqa: BLE001
                 logger.error("Concurrent evaluation failed: %s", exc)
 
-        async with AsyncSessionLocal() as sdb:
+        coding_round_payload: Optional[Dict[str, Any]] = None
+
+        async with _database.AsyncSessionLocal() as sdb:
             cand_res = await sdb.execute(select(Candidate).where(Candidate.id == candidate_id))
             cand_row = cand_res.scalar_one_or_none()
             hist_res = await sdb.execute(
@@ -835,6 +925,26 @@ async def interview_chat_completions(
 
             await sdb.commit()
 
+            if (
+                cand_row is not None
+                and coding_enabled
+                and stage_key == "coding"
+                and not clarification_mode
+                and not is_closing
+            ):
+                try:
+                    coding_round_payload = await start_or_resume_coding_round(
+                        db=sdb,
+                        candidate=cand_row,
+                        question_order=next_order_out,
+                        problem_id=coding_problem_ctx["id"] if coding_problem_ctx else None,
+                    )
+                except Exception as coding_exc:  # noqa: BLE001
+                    logger.warning("Failed to auto-start coding round safely: %s", coding_exc)
+                    coding_round_payload = None
+            elif coding_in_progress and active_coding_now:
+                coding_round_payload = active_coding_now
+
         return {
             "candidate_id": candidate_id,
             "answered_question_order": target_order if will_persist_answer else None,
@@ -844,6 +954,7 @@ async def interview_chat_completions(
             "is_interview_complete": is_closing,
             "spoken_text": spoken_text,
             "evaluation": eval_data if will_persist_answer else None,
+            "coding_round": coding_round_payload,
         }
 
     async def _generate_full_text_and_stream():
@@ -870,7 +981,7 @@ async def interview_chat_completions(
                 if not header_checked and len(raw_buffer) < 42:
                     continue
                 header_checked = True
-                sanitized_so_far = sanitize_spoken_turn(raw_buffer, max_words=40)
+                sanitized_so_far = sanitize_spoken_turn(raw_buffer, max_words=turn_max_words)
                 if len(sanitized_so_far) > emitted_len:
                     delta_text = sanitized_so_far[emitted_len:]
                     emitted_len = len(sanitized_so_far)
@@ -894,7 +1005,7 @@ async def interview_chat_completions(
             yield "data: [DONE]\n\n"
             return
 
-        final_spoken = sanitize_spoken_turn(raw_buffer, max_words=40)
+        final_spoken = sanitize_spoken_turn(raw_buffer, max_words=turn_max_words)
         if not header_checked or len(final_spoken) > emitted_len:
             tail = final_spoken[emitted_len:]
             if tail:
@@ -946,7 +1057,7 @@ async def interview_chat_completions(
             detail={"message": f"LLM completion failed: {exc}", "configured": True},
         ) from exc
 
-    final_spoken = sanitize_spoken_turn("".join(raw_chunks), max_words=40)
+    final_spoken = sanitize_spoken_turn("".join(raw_chunks), max_words=turn_max_words)
     meta = await _persist_turn_results(final_spoken)
     return JSONResponse(
         {

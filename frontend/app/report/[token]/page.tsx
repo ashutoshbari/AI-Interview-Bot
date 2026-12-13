@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import Image from 'next/image';
 import { getReportByToken, getPdfUrlByToken, Report } from '@/lib/api';
+import CodingEvaluationSection from '@/components/coding/CodingEvaluationSection';
 
 const REC_CONFIG: Record<
   string,
@@ -274,6 +275,9 @@ export default function TokenReportPage() {
         <MetricCard score={prob} label="Problem Solving" />
         <MetricCard score={comm} label="Communication" />
       </div>
+
+      {/* Coding & Problem-Solving Section */}
+      <CodingEvaluationSection evaluations={report.coding_evaluations} />
 
       {/* Strengths & Focus Areas */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">

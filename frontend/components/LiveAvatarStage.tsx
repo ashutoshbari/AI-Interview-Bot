@@ -26,6 +26,9 @@ import {
     CheckCircle2,
     AudioLines,
     Volume2,
+    Code2,
+    PanelLeftClose,
+    PanelLeftOpen,
 } from 'lucide-react';
 import {
     bootstrapAvatarStudio,
@@ -38,7 +41,10 @@ import {
     synthesizeTtsWithVisemes,
     transcribeAudio,
     type AnanyaMetaPayload,
+    type CodeSubmitResponse,
+    type CodingRoundBootstrap,
 } from '@/lib/api';
+import CodingWorkspace from '@/components/coding/CodingWorkspace';
 import { DeepgramSttClient } from '@/lib/deepgramStt';
 import { StudioSttClient } from '@/lib/studioSpeech';
 import {
@@ -72,13 +78,22 @@ export interface LiveAvatarStageProps {
 
 const INTERVIEW_STAGES = [
     { key: 'greeting', label: 'Intro' },
-    { key: 'background', label: 'Background' },
+    { key: 'resume_based', label: 'Resume' },
     { key: 'project_deep_dive', label: 'Projects' },
-    { key: 'technical', label: 'Technical' },
+    { key: 'core_technical', label: 'Technical' },
     { key: 'problem_solving', label: 'Problem Solving' },
+    { key: 'coding', label: 'Coding' },
+    { key: 'debugging', label: 'Follow-Up' },
     { key: 'behavioral', label: 'Behavioral' },
-    { key: 'candidate_questions', label: 'Closing' },
+    { key: 'closing', label: 'Closing' },
 ];
+
+function normalizeStageKey(stage: string): string {
+    if (stage === 'background') return 'resume_based';
+    if (stage === 'technical') return 'core_technical';
+    if (stage === 'candidate_questions') return 'closing';
+    return stage;
+}
 
 const AVATAR_PERSONAS = [
     {
@@ -255,6 +270,19 @@ export default function LiveAvatarStage({
     const [audioBlocked, setAudioBlocked] = useState(false);
     const [handsFreeVoiceActive, setHandsFreeVoiceActive] = useState(false);
 
+    // Live Coding Round state
+    const [codingRound, setCodingRound] = useState<CodingRoundBootstrap | null>(null);
+    const [codingOpen, setCodingOpen] = useState(false);
+    const [codingNotice, setCodingNotice] = useState<string | null>(null);
+    const [mobileCodingView, setMobileCodingView] = useState<'interviewer' | 'code'>('code');
+    const [leftCollapsed, setLeftCollapsed] = useState(false);
+    const [codingCollapsed, setCodingCollapsed] = useState(false);
+    const [splitLeftPct, setSplitLeftPct] = useState(46);
+    const codingOpenRef = useRef(false);
+    codingOpenRef.current = codingOpen;
+    const splitContainerRef = useRef<HTMLDivElement | null>(null);
+    const isResizingRef = useRef(false);
+
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const simliAudioRef = useRef<HTMLAudioElement | null>(null);
     const simliClientRef = useRef<SimliClient | null>(null);
@@ -296,7 +324,9 @@ export default function LiveAvatarStage({
     onStageChangeRef.current = onStageChange;
     const onFinishEarlyRef = useRef(onFinishEarly);
     onFinishEarlyRef.current = onFinishEarly;
-    const runAnanyaTurnRef = useRef<(answerText?: string, clarificationOnly?: boolean) => Promise<void>>(async () => {});
+    const runAnanyaTurnRef = useRef<
+        (answerText?: string, opts?: { codingCompleted?: boolean; codingSubmissionId?: number }) => Promise<void>
+    >(async () => {});
 
     const transitionFSM = useCallback((next: InterviewFSMState) => {
         setFsm((prev) => {
@@ -867,10 +897,11 @@ export default function LiveAvatarStage({
 
     const scheduleIdleCheckIn = useCallback(() => {
         if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-        if (idleCheckinSentRef.current) return;
+        if (idleCheckinSentRef.current || codingOpenRef.current) return;
 
         idleTimerRef.current = setTimeout(() => {
             if (
+                codingOpenRef.current ||
                 fsmRef.current !== 'LISTENING' ||
                 committedTextRef.current.trim() ||
                 interimTextRef.current.trim()
@@ -888,7 +919,10 @@ export default function LiveAvatarStage({
     scheduleIdleCheckInRef.current = scheduleIdleCheckIn;
 
     const runAnanyaTurn = useCallback(
-        async (answerText?: string) => {
+        async (
+            answerText?: string,
+            opts?: { codingCompleted?: boolean; codingSubmissionId?: number }
+        ) => {
             const epoch = sessionEpochRef.current;
             clearTurnTimers();
             setSttPaused(true);
@@ -907,6 +941,8 @@ export default function LiveAvatarStage({
                         secureToken,
                         questionOrder: currentQuestionOrderRef.current,
                         answerText,
+                        codingCompleted: opts?.codingCompleted,
+                        codingSubmissionId: opts?.codingSubmissionId,
                     },
                     {
                         signal: controller.signal,
@@ -927,6 +963,13 @@ export default function LiveAvatarStage({
                     if (finalMeta.stage) {
                         setCurrentStage(finalMeta.stage);
                         onStageChangeRef.current?.(finalMeta.stage);
+                    }
+                    if (finalMeta.coding_round?.active) {
+                        setCodingRound(finalMeta.coding_round);
+                        setCodingOpen(true);
+                        setCodingCollapsed(false);
+                        setLeftCollapsed(false);
+                        setMobileCodingView('code');
                     }
                 }
 
@@ -1102,6 +1145,12 @@ export default function LiveAvatarStage({
                 currentQuestionOrderRef.current = bootstrap.question_order;
                 setQuestionNumber(bootstrap.question_order);
             }
+            if (bootstrap.coding_round?.active) {
+                setCodingRound(bootstrap.coding_round);
+                setCodingOpen(true);
+                setCodingCollapsed(false);
+                setMobileCodingView('code');
+            }
 
             await attachStudioSttAndVad(stream, epoch);
             if (sessionEpochRef.current !== epoch) return;
@@ -1183,6 +1232,12 @@ export default function LiveAvatarStage({
                         if (simliData.question_order) {
                             currentQuestionOrderRef.current = simliData.question_order;
                             setQuestionNumber(simliData.question_order);
+                        }
+                        if (simliData.coding_round?.active) {
+                            setCodingRound(simliData.coding_round);
+                            setCodingOpen(true);
+                            setCodingCollapsed(false);
+                            setMobileCodingView('code');
                         }
 
                         if (!videoRef.current || !simliAudioRef.current) {
@@ -1373,6 +1428,12 @@ export default function LiveAvatarStage({
                 if (avatarSession.question_order) {
                     currentQuestionOrderRef.current = avatarSession.question_order;
                     setQuestionNumber(avatarSession.question_order);
+                }
+                if (avatarSession.coding_round?.active) {
+                    setCodingRound(avatarSession.coding_round);
+                    setCodingOpen(true);
+                    setCodingCollapsed(false);
+                    setMobileCodingView('code');
                 }
 
                 if (caps.deepgram_configured && stream) {
@@ -1812,18 +1873,80 @@ export default function LiveAvatarStage({
         [sendUserResponse, typedFallback]
     );
 
+    const handleCodingSubmitted = useCallback(
+        (res: CodeSubmitResponse) => {
+            const summaryLine = `[Submitted ${res.language.toUpperCase()} solution for ${res.problem_title} — ${res.passed_cases}/${res.total_cases} test cases passed]`;
+            appendTranscript('candidate', summaryLine, 'coding');
+            setCodingNotice(
+                res.message ||
+                    'Your coding solution has been submitted successfully. Let\'s continue with the interview.'
+            );
+            setTimeout(() => {
+                setCodingOpen(false);
+                setCodingRound(null);
+                setLeftCollapsed(false);
+                setCodingCollapsed(false);
+                setChatOpen(true);
+                void runAnanyaTurnRef.current(undefined, {
+                    codingCompleted: true,
+                    codingSubmissionId: res.submission_id,
+                });
+            }, 950);
+            setTimeout(() => setCodingNotice(null), 7000);
+        },
+        [appendTranscript]
+    );
+
+    const handleFallbackSkipCoding = useCallback(() => {
+        setCodingOpen(false);
+        setCodingRound(null);
+        setLeftCollapsed(false);
+        setCodingCollapsed(false);
+        setCodingNotice('Coding sandbox skipped due to service issue. Continuing interview...');
+        void runAnanyaTurnRef.current(
+            'I encountered an issue with the coding sandbox and would like to proceed to the next interview question.'
+        );
+        setTimeout(() => setCodingNotice(null), 5000);
+    }, []);
+
+    // Desktop split-screen resize drag handler
+    useEffect(() => {
+        const onMouseMove = (e: MouseEvent) => {
+            if (!isResizingRef.current || !splitContainerRef.current) return;
+            const rect = splitContainerRef.current.getBoundingClientRect();
+            if (rect.width <= 0) return;
+            const pct = ((e.clientX - rect.left) / rect.width) * 100;
+            setSplitLeftPct(Math.max(32, Math.min(62, Math.round(pct))));
+        };
+        const onMouseUp = () => {
+            isResizingRef.current = false;
+        };
+        window.addEventListener('mousemove', onMouseMove);
+        window.addEventListener('mouseup', onMouseUp);
+        return () => {
+            window.removeEventListener('mousemove', onMouseMove);
+            window.removeEventListener('mouseup', onMouseUp);
+        };
+    }, []);
+
     const activeSpeechCaption = [committedUtterance, liveInterim]
         .filter(Boolean)
         .join(' ');
     const statusLabel = getFSMStatusLabel(fsm);
+    const normalizedStage = normalizeStageKey(currentStage);
     const activeStageIdx = Math.max(
         0,
-        INTERVIEW_STAGES.findIndex((s) => s.key === currentStage)
+        INTERVIEW_STAGES.findIndex((s) => s.key === normalizedStage)
     );
     const progressPercent = Math.min(100, Math.round((questionNumber / Math.max(1, maxQuestions)) * 100));
+    const isSplitCoding = Boolean(codingOpen && codingRound);
 
     return (
-        <div className="w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 space-y-5">
+        <div
+            className={`w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 space-y-4 overflow-x-hidden ${
+                isSplitCoding ? 'max-w-[1440px]' : 'max-w-7xl'
+            }`}
+        >
             {/* 4-Step Pipeline Indicator Bar (consistent with /verify and /report) */}
             <div className="glass-panel rounded-full p-2 max-w-4xl mx-auto hidden sm:flex items-center justify-between gap-2 border border-[var(--border)]">
                 <div className="flex-1 px-4 py-1.5 rounded-full text-center text-xs font-bold text-emerald-500 flex items-center justify-center gap-2">
@@ -1844,12 +1967,115 @@ export default function LiveAvatarStage({
                 </div>
             </div>
 
-            {/* Side-by-Side Unobstructed Studio Workspace */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                {/* LEFT COLUMN: Ananya Video Stage + Controls + 7-Stage Pipeline */}
-                <div className={`${chatOpen ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-4`}>
-                    {/* Live Neural Talking-Head Video Viewport */}
-                    <div className="relative w-full aspect-video rounded-3xl overflow-hidden bg-[#060b16] border border-white/10 shadow-[0_24px_70px_rgba(0,0,0,0.65)]">
+            {/* Post-Submission Confirmation Toast / Banner */}
+            {codingNotice && (
+                <div className="max-w-4xl mx-auto px-4 py-2.5 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 shadow-lg">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                    <span>{codingNotice}</span>
+                </div>
+            )}
+
+            {/* Mobile View Switcher + Desktop Panel Collapse Controls during Coding Round */}
+            {isSplitCoding && (
+                <div className="flex flex-wrap items-center justify-between gap-2 glass-card px-3 py-2 border border-[var(--border)]">
+                    <div className="flex lg:hidden items-center gap-1.5 w-full sm:w-auto">
+                        <button
+                            type="button"
+                            onClick={() => setMobileCodingView('interviewer')}
+                            className={`flex-1 sm:flex-none px-3.5 py-2 rounded-xl text-xs font-bold transition ${
+                                mobileCodingView === 'interviewer'
+                                    ? 'bg-indigo-600 text-white shadow'
+                                    : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)]'
+                            }`}
+                        >
+                            Interviewer &amp; Chat
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setMobileCodingView('code')}
+                            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition ${
+                                mobileCodingView === 'code'
+                                    ? 'bg-gradient-to-r from-cyan-500 to-indigo-600 text-white shadow'
+                                    : 'bg-[var(--surface-secondary)] text-[var(--text-secondary)]'
+                            }`}
+                        >
+                            <Code2 className="w-3.5 h-3.5" />
+                            <span>Code Editor</span>
+                        </button>
+                    </div>
+
+                    <div className="hidden lg:flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                        <Code2 className="w-4 h-4 text-cyan-400" />
+                        <span className="font-semibold text-[var(--text-primary)]">
+                            Integrated Live Coding Round
+                        </span>
+                        <span>• Drag divider to resize panels</span>
+                    </div>
+
+                    <div className="hidden lg:flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setLeftCollapsed((v) => !v);
+                                if (codingCollapsed) setCodingCollapsed(false);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-secondary)] border border-[var(--border)] text-[var(--text-primary)] hover:border-cyan-400/40"
+                        >
+                            {leftCollapsed ? <PanelLeftOpen className="w-3.5 h-3.5" /> : <PanelLeftClose className="w-3.5 h-3.5" />}
+                            <span>{leftCollapsed ? 'Show Ananya' : 'Collapse Ananya'}</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setCodingCollapsed((v) => !v);
+                                if (leftCollapsed) setLeftCollapsed(false);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[var(--surface-secondary)] border border-[var(--border)] text-[var(--text-primary)] hover:border-cyan-400/40"
+                        >
+                            {codingCollapsed ? <PanelRightOpen className="w-3.5 h-3.5" /> : <PanelRightClose className="w-3.5 h-3.5" />}
+                            <span>{codingCollapsed ? 'Show Code Editor' : 'Collapse Code'}</span>
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* Side-by-Side Unobstructed Studio Workspace / Split-Screen Coding Workspace */}
+            <div
+                ref={splitContainerRef}
+                className={
+                    isSplitCoding
+                        ? 'flex flex-col lg:flex-row gap-4 items-stretch min-w-0'
+                        : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start min-w-0'
+                }
+            >
+                {/* LEFT COLUMN: Ananya Video Stage + Controls + 9-Stage Pipeline */}
+                <div
+                    key="interviewer-pane"
+                    style={
+                        isSplitCoding && !leftCollapsed && !codingCollapsed
+                            ? { flexBasis: `${splitLeftPct}%` }
+                            : undefined
+                    }
+                    className={`min-w-0 space-y-4 ${
+                        isSplitCoding
+                            ? leftCollapsed
+                                ? 'lg:hidden w-full'
+                                : codingCollapsed
+                                  ? 'w-full'
+                                  : 'w-full lg:shrink-0'
+                            : chatOpen
+                              ? 'lg:col-span-7'
+                              : 'lg:col-span-12'
+                    }`}
+                >
+                    {/* Live Neural Talking-Head Video Viewport (compact on mobile when Code tab active) */}
+                    <div
+                        className={`relative w-full rounded-3xl overflow-hidden bg-[#060b16] border border-white/10 shadow-[0_24px_70px_rgba(0,0,0,0.65)] ${
+                            isSplitCoding && mobileCodingView === 'code'
+                                ? 'h-40 sm:h-48 lg:h-auto lg:aspect-video'
+                                : 'aspect-video'
+                        }`}
+                    >
                         <video
                             ref={videoRef}
                             playsInline
@@ -2172,7 +2398,36 @@ export default function LiveAvatarStage({
                         </>
                     )}
 
-                    {/* 7-Stage Interview Progress & Session Telemetry Card (fills blank space meaningfully) */}
+                    {/* Compact Desktop Coding Clarification Input & Recent Transcript */}
+                    {isSplitCoding && (
+                        <div className="hidden lg:block glass-card p-3 border border-[var(--border)] space-y-2">
+                            {ananyaCaption && (
+                                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                                    <strong className="text-cyan-400">Ananya:</strong> {ananyaCaption}
+                                </p>
+                            )}
+                            <form onSubmit={handleTypedSubmit} className="flex items-center gap-2">
+                                <input
+                                    type="text"
+                                    value={typedFallback}
+                                    onChange={(e) => setTypedFallback(e.target.value)}
+                                    disabled={fsm === 'PRE_JOIN' || fsm === 'COMPLETED'}
+                                    placeholder="Ask Ananya a clarification while coding..."
+                                    className="flex-1 px-3 py-2 rounded-xl bg-[var(--surface-secondary)] border border-[var(--border)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-cyan-400"
+                                />
+                                <button
+                                    type="submit"
+                                    disabled={!typedFallback.trim() || fsm === 'THINKING'}
+                                    className="p-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 text-white disabled:opacity-40"
+                                    aria-label="Ask Ananya while coding"
+                                >
+                                    <Send className="w-3.5 h-3.5" />
+                                </button>
+                            </form>
+                        </div>
+                    )}
+
+                    {/* 9-Stage Interview Progress & Session Telemetry Card (fills blank space meaningfully) */}
                     <div className="glass-card p-4 border border-[var(--border)] space-y-3.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
@@ -2195,7 +2450,7 @@ export default function LiveAvatarStage({
                             />
                         </div>
 
-                        <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                        <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-1.5">
                             {INTERVIEW_STAGES.map((st, idx) => {
                                 const done = idx < activeStageIdx || fsm === 'COMPLETED';
                                 const active = idx === activeStageIdx && fsm !== 'COMPLETED';
@@ -2255,8 +2510,15 @@ export default function LiveAvatarStage({
                 </div>
 
                 {/* RIGHT COLUMN: Side-by-Side Live Conversation & Quick-Answer Panel (never hides face!) */}
-                {chatOpen && (
-                    <aside className="lg:col-span-5 glass-card border border-[var(--border)] flex flex-col h-[500px] lg:h-[620px] overflow-hidden shadow-2xl">
+                {chatOpen && (!isSplitCoding || mobileCodingView === 'interviewer') && (
+                    <aside
+                        key="chat-pane"
+                        className={`${
+                            isSplitCoding
+                                ? 'w-full lg:hidden'
+                                : 'lg:col-span-5'
+                        } glass-card border border-[var(--border)] flex flex-col h-[460px] lg:h-[620px] overflow-hidden shadow-2xl min-w-0`}
+                    >
                         <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--border)] bg-[var(--surface-secondary)]/60">
                             <div className="flex items-center gap-2.5">
                                 <div className="w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
@@ -2374,6 +2636,39 @@ export default function LiveAvatarStage({
                             </button>
                         </form>
                     </aside>
+                )}
+
+                {/* Desktop Resizable Splitter Handle */}
+                {isSplitCoding && !leftCollapsed && !codingCollapsed && (
+                    <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="Resize interviewer and coding panels"
+                        onMouseDown={() => {
+                            isResizingRef.current = true;
+                        }}
+                        className="hidden lg:flex w-2 shrink-0 cursor-col-resize items-center justify-center group select-none"
+                    >
+                        <div className="w-1 h-24 rounded-full bg-[var(--border)] group-hover:bg-cyan-400 transition-colors" />
+                    </div>
+                )}
+
+                {/* RIGHT SPLIT PANE: Integrated Online Coding Workspace */}
+                {isSplitCoding && codingRound && !codingCollapsed && (
+                    <div
+                        key="coding-pane"
+                        className={`min-w-0 flex-1 ${
+                            mobileCodingView === 'code' ? 'block' : 'hidden lg:block'
+                        }`}
+                    >
+                        <CodingWorkspace
+                            candidateId={candidateId}
+                            secureToken={secureToken}
+                            codingRound={codingRound}
+                            onSubmitted={handleCodingSubmitted}
+                            onFallbackSkip={handleFallbackSkipCoding}
+                        />
+                    </div>
                 )}
             </div>
         </div>

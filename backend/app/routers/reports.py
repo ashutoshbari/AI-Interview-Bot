@@ -9,6 +9,7 @@ import io
 from app.database import get_db
 from app.models.candidate import Candidate
 from app.models.interview import Interview
+from app.services.coding_integration import get_coding_submissions_for_candidate
 from app.services.report_gen import generate_final_report
 from app.services.email_service import email_manager
 from app.utils.pdf_export import generate_pdf_report
@@ -29,26 +30,32 @@ async def get_report(
     if not candidate:
         raise HTTPException(status_code=404, detail="Candidate not found")
 
-    # Fetch all interview records
+    # Fetch all interview records & coding submissions
     q_result = await db.execute(
         select(Interview)
         .where(Interview.candidate_id == candidate_id)
         .order_by(Interview.question_order)
     )
     records = q_result.scalars().all()
+    coding_subs = [
+        c for c in await get_coding_submissions_for_candidate(db, candidate_id)
+        if c.get("locked")
+    ]
 
     answered = [r for r in records if r.answer]
 
-    if not answered:
+    if not answered and not coding_subs:
         raise HTTPException(
             status_code=409,
             detail="No answers were submitted; an interview scorecard cannot be generated.",
         )
 
-    # Return cached report only after confirming it is backed by an answer.
+    # Return cached report only after confirming it includes any submitted coding rounds.
     if candidate.report_json:
         try:
-            return json.loads(candidate.report_json)
+            cached = json.loads(candidate.report_json)
+            if not coding_subs or cached.get("coding_evaluations"):
+                return cached
         except (json.JSONDecodeError, TypeError):
             logger.warning("Ignoring invalid cached report for candidate %s", candidate_id)
 
@@ -71,6 +78,7 @@ async def get_report(
         candidate_name=candidate.name,
         position=candidate.position or "Software Engineer",
         interview_records=records_dicts,
+        coding_submissions=coding_subs,
     )
 
     # Compute aggregate score and save
@@ -139,7 +147,11 @@ async def download_pdf_report(candidate_id: int, db: AsyncSession = Depends(get_
         .order_by(Interview.question_order)
     )
     records = q_result.scalars().all()
-    if not any(r.answer for r in records):
+    coding_subs = [
+        c for c in await get_coding_submissions_for_candidate(db, candidate_id)
+        if c.get("locked")
+    ]
+    if not any(r.answer for r in records) and not coding_subs:
         raise HTTPException(
             status_code=409,
             detail="No answers were submitted; an interview PDF cannot be generated.",
@@ -148,7 +160,9 @@ async def download_pdf_report(candidate_id: int, db: AsyncSession = Depends(get_
     report = None
     if candidate.report_json:
         try:
-            report = json.loads(candidate.report_json)
+            parsed_cached = json.loads(candidate.report_json)
+            if not coding_subs or parsed_cached.get("coding_evaluations"):
+                report = parsed_cached
         except (json.JSONDecodeError, TypeError):
             report = None
 
@@ -172,6 +186,7 @@ async def download_pdf_report(candidate_id: int, db: AsyncSession = Depends(get_
             candidate_name=candidate.name,
             position=candidate.position or "Software Engineer",
             interview_records=records_dicts,
+            coding_submissions=coding_subs,
         )
 
         candidate.report_json = json.dumps(report)

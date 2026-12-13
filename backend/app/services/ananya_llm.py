@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import AsyncGenerator, Dict, List, Optional, Tuple
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
 import google.generativeai as genai
 from openai import AsyncOpenAI
@@ -156,6 +156,9 @@ def build_ananya_system_prompt(
     clarification_mode: bool = False,
     current_question: Optional[str] = None,
     is_closing: bool = False,
+    coding_problem: Optional[Dict[str, Any]] = None,
+    coding_submission: Optional[Dict[str, Any]] = None,
+    coding_in_progress: bool = False,
 ) -> str:
     """Build Ananya Sharma's persona and behavioral instructions."""
     profile_info = _build_profile_info(candidate)
@@ -171,7 +174,14 @@ def build_ananya_system_prompt(
             position=candidate.position or "Software Engineer",
         )
 
-    if clarification_mode and current_question:
+    if coding_in_progress and coding_problem:
+        mode_guidance = (
+            f"The candidate is currently working in the live coding editor on \"{coding_problem.get('title')}\".\n"
+            f"Problem summary: {coding_problem.get('statement', '')[:300]}\n"
+            "Briefly answer their question or give a subtle hint without writing the solution for them, "
+            "and remind them they can run tests or click Done & Submit when ready."
+        )
+    elif clarification_mode and current_question:
         mode_guidance = (
             f'The candidate asked for clarification on your last question: "{current_question}".\n'
             "Briefly rephrase or clarify that exact question in simpler everyday words so they can answer it now. "
@@ -182,11 +192,42 @@ def build_ananya_system_prompt(
             "The interview questions are complete. Thank the candidate warmly using their first name, "
             "mention the ASHVANCE TECH team will review their evaluation, and wish them well — under 35 words."
         )
+    elif coding_submission:
+        sub_lang = coding_submission.get("language", "python")
+        sub_title = coding_submission.get("problem_title", "the coding problem")
+        passed_c = coding_submission.get("passed_cases", 0)
+        total_c = coding_submission.get("total_cases", 0)
+        comp_err = coding_submission.get("compile_error") or ""
+        rt_err = coding_submission.get("stderr") or ""
+        err_note = comp_err[:200] or rt_err[:200] or "None"
+        src_preview = (coding_submission.get("source_code") or "")[:1200]
+        mode_guidance = (
+            f"The candidate just completed the live coding round for \"{sub_title}\" in {sub_lang}.\n"
+            f"Test cases passed: {passed_c}/{total_c}. Errors: {err_note}.\n"
+            f"Reported complexity: Time {coding_submission.get('time_complexity') or 'N/A'}, Space {coding_submission.get('space_complexity') or 'N/A'}.\n"
+            f"Submitted Code:\n{src_preview}\n\n"
+            "Acknowledge their submission briefly by referencing one concrete detail from their ACTUAL code "
+            "(such as the data structure/loop they used, test result, or error), then ask ONE targeted follow-up question "
+            "about their actual solution (e.g., why they chose this approach, time/space complexity, edge cases, or scaling to larger inputs)."
+        )
+    elif stage_key == "coding" and coding_problem:
+        mode_guidance = (
+            "We are entering the live coding round. Naturally introduce the practical coding exercise, "
+            f"explain the problem \"{coding_problem.get('title')}\" ({coding_problem.get('statement', '')[:260]}) "
+            f"and expected output ({coding_problem.get('sample_output', '')}), and invite them to choose their preferred language "
+            "in the split-screen coding editor and click Done & Submit when finished."
+        )
     else:
         mode_guidance = (
             f"Current stage: {stage_display} ({stage_key}).\n"
             f"Stage objective: {stage_instr}"
         )
+
+    word_limit_rule = (
+        "5. Keep the ENTIRE response under 58 words (2 short sentences) so the coding task and expected output are clear."
+        if (stage_key == "coding" and coding_problem and not coding_in_progress)
+        else "5. Keep the ENTIRE response under 45 words (1-2 sentences). Ask one thing at a time."
+    )
 
     return f"""You are Ananya Sharma, a Senior Technical Interviewer at ASHVANCE TECH conducting a live WebRTC video interview.
 
@@ -209,7 +250,7 @@ NON-NEGOTIABLE CONVERSATIONAL & SPOKEN STYLE RULES:
 2. FOLLOW-UPS: If their previous answer is incomplete or mentions a specific tool/decision, ask a targeted follow-up on that exact point rather than switching subjects abruptly.
 3. BANNED PHRASES — never say "Got it, thank you", "Thank you for sharing", "That's great", "Understood", "Certainly", or "Awesome".
 4. Acknowledge their previous technical point by briefly mirroring one concrete detail or trade-off they mentioned in one natural clause, then ask ONE crisp question.
-5. Keep the ENTIRE response under 45 words (1-2 sentences). Ask one thing at a time.
+{word_limit_rule}
 6. Use natural contractions ("you've", "let's", "that's", "didn't") and commas or em-dashes for natural voice pacing.
 7. Output ONLY plain spoken words — zero markdown, asterisks, bullet points, JSON, prefixes like "Ananya:", or emojis."""
 
@@ -321,9 +362,13 @@ async def stream_ananya_tokens(
             worker.cancel()
 
 
-def compute_stage_for_turn(history: list) -> Tuple[str, str]:
+def compute_stage_for_turn(
+    history: list,
+    is_coding_role: bool = True,
+    enable_coding: bool = True,
+) -> Tuple[str, str]:
     """Expose stage helper from question_gen for Ananya conversational turns."""
-    return _determine_stage(history)
+    return _determine_stage(history, is_coding_role=is_coding_role, enable_coding=enable_coding)
 
 
 def split_ready_sentences(buffer: str) -> Tuple[List[str], str]:

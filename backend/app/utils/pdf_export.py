@@ -275,6 +275,102 @@ def generate_pdf_report(
 
         story.append(Spacer(1, 8))
 
+        # --- 4b. Coding & Problem-Solving Assessment ---
+        coding_evals = report.get("coding_evaluations") or []
+        if coding_evals:
+            story.append(Paragraph("Coding & Problem-Solving Assessment", section_heading_style))
+            code_style = ParagraphStyle(
+                "CodeBlock",
+                fontSize=7.5,
+                fontName="Courier",
+                textColor=TEXT_PRIMARY,
+                backColor=SURFACE_LIGHT,
+                leading=10,
+                leftIndent=8,
+                rightIndent=8,
+                spaceBefore=4,
+                spaceAfter=6,
+            )
+            for idx, ce in enumerate(coding_evals, start=1):
+                if not isinstance(ce, dict):
+                    continue
+                p_title = _clean_text(ce.get("problem_title") or f"Coding Problem #{idx}")
+                p_lang = _clean_text(str(ce.get("language") or "python").upper())
+                p_passed = int(ce.get("passed_cases") or 0)
+                p_total = int(ce.get("total_cases") or 0)
+                p_failed = int(ce.get("failed_cases") or max(0, p_total - p_passed))
+                c_score = ce.get("score")
+                score_str = f"{float(c_score):.1f}/100" if c_score is not None else "N/A"
+                t_comp = _clean_text(ce.get("time_complexity") or "N/A")
+                s_comp = _clean_text(ce.get("space_complexity") or "N/A")
+                exec_ms = ce.get("execution_time_ms")
+                mem_kb = ce.get("memory_used_kb")
+                perf_str = (
+                    f"{exec_ms} ms | {mem_kb} KB"
+                    if exec_ms is not None and mem_kb is not None
+                    else ("N/A" if exec_ms is None else f"{exec_ms} ms")
+                )
+
+                summary_rows = [
+                    [
+                        Paragraph(f"<b>Problem #{idx}: {p_title}</b>", ParagraphStyle("cp_h", fontSize=9, textColor=SECONDARY, fontName="Helvetica-Bold")),
+                        Paragraph(f"<b>Score: {score_str}</b>", ParagraphStyle("cp_s", fontSize=9, textColor=_score_color(float(c_score or 0)), fontName="Helvetica-Bold", alignment=TA_RIGHT)),
+                    ],
+                    [
+                        Paragraph(f"<b>Language:</b> {p_lang} &nbsp;|&nbsp; <b>Test Cases:</b> {p_passed} Passed / {p_failed} Failed (Total {p_total})", ParagraphStyle("cp_m", fontSize=8, textColor=TEXT_PRIMARY)),
+                        Paragraph(f"<b>Runtime/Mem:</b> {_clean_text(perf_str)}", ParagraphStyle("cp_m2", fontSize=8, textColor=TEXT_MUTED, alignment=TA_RIGHT)),
+                    ],
+                    [
+                        Paragraph(f"<b>Time Complexity:</b> {t_comp} &nbsp;|&nbsp; <b>Space Complexity:</b> {s_comp}", ParagraphStyle("cp_c", fontSize=8, textColor=TEXT_PRIMARY)),
+                        Paragraph("", ParagraphStyle("cp_e", fontSize=8)),
+                    ],
+                ]
+                ct = Table(summary_rows, colWidths=[360, 160])
+                ct.setStyle(TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, 0), SURFACE_LIGHT),
+                    ("BOX", (0, 0), (-1, -1), 0.75, BORDER_COLOR),
+                    ("INNERGRID", (0, 0), (-1, -1), 0.4, BORDER_COLOR),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ]))
+                story.append(ct)
+                story.append(Spacer(1, 4))
+
+                if ce.get("problem_statement"):
+                    story.append(Paragraph(f"<b>Problem Statement:</b> {_clean_text(ce['problem_statement'])}", bullet_style))
+                if ce.get("algorithm_correctness"):
+                    story.append(Paragraph(f"<b>Algorithm Correctness:</b> {_clean_text(ce['algorithm_correctness'])}", bullet_style))
+                if ce.get("code_quality"):
+                    story.append(Paragraph(f"<b>Code Quality Assessment:</b> {_clean_text(ce['code_quality'])}", bullet_style))
+                if ce.get("compile_error"):
+                    story.append(Paragraph(f"<b>Compilation Error:</b> {_clean_text(str(ce['compile_error'])[:350])}", bullet_style))
+                if ce.get("stderr"):
+                    story.append(Paragraph(f"<b>Runtime Error:</b> {_clean_text(str(ce['stderr'])[:350])}", bullet_style))
+                if ce.get("strengths"):
+                    story.append(Paragraph(f"<b>Coding Strengths:</b> {_clean_text('; '.join(str(x) for x in ce['strengths']))}", bullet_style))
+                if ce.get("mistakes_and_missing_edge_cases"):
+                    story.append(Paragraph(f"<b>Mistakes &amp; Missing Edge Cases:</b> {_clean_text('; '.join(str(x) for x in ce['mistakes_and_missing_edge_cases']))}", bullet_style))
+                if ce.get("expected_approach"):
+                    story.append(Paragraph(f"<b>Expected Approach:</b> {_clean_text(ce['expected_approach'])}", bullet_style))
+                if ce.get("recommended_practice_questions"):
+                    story.append(Paragraph(f"<b>Recommended Coding Practice:</b> {_clean_text(', '.join(str(x) for x in ce['recommended_practice_questions']))}", bullet_style))
+
+                src_code = str(ce.get("source_code") or "").strip()
+                if src_code:
+                    story.append(Paragraph("<b>Candidate Submitted Solution:</b>", bullet_style))
+                    escaped_code = html.escape(src_code[:2200]).replace("\n", "<br/>").replace(" ", "&nbsp;")
+                    story.append(Paragraph(escaped_code, code_style))
+
+                opt_code = str(ce.get("optimized_solution") or "").strip()
+                if opt_code:
+                    story.append(Paragraph("<b>Suggested Optimized Solution:</b>", bullet_style))
+                    escaped_opt = html.escape(opt_code[:1600]).replace("\n", "<br/>").replace(" ", "&nbsp;")
+                    story.append(Paragraph(escaped_opt, code_style))
+
+                story.append(Spacer(1, 8))
+
         # --- 5. Personalized Improvement Plan & 7/30-Day Preparation Roadmap ---
         pers_plan = report.get("personalized_improvement_plan") or []
         if pers_plan:

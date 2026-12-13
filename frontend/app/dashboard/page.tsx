@@ -32,6 +32,7 @@ interface CandidateDetail {
   resume_extraction: Record<string, any> | null;
   jd_analysis: Record<string, any> | null;
   transcript: Array<Record<string, any>>;
+  coding_submissions?: Array<Record<string, any>>;
   proctoring_events: Array<Record<string, any>>;
   recordings: Array<Record<string, any>>;
 }
@@ -538,6 +539,40 @@ export default function DashboardPage() {
                 </div>
               ))}
             </div>
+
+            {selectedDetail.coding_submissions && selectedDetail.coding_submissions.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-xs font-mono font-bold uppercase text-[var(--accent-cyan)]">
+                  Coding Submissions ({selectedDetail.coding_submissions.length})
+                </h3>
+                {selectedDetail.coding_submissions.map((cs, i) => (
+                  <div
+                    key={i}
+                    className="p-3 rounded-xl bg-[var(--surface-hover)] border border-cyan-500/25 text-xs space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                      <span>
+                        {cs.problem_title} ({String(cs.language || '').toUpperCase()})
+                      </span>
+                      <span className="text-cyan-400">
+                        {cs.passed_cases ?? 0}/{cs.total_cases ?? 0} Passed • Score: {cs.score ?? '—'}/100
+                      </span>
+                    </div>
+                    {cs.time_complexity && (
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        Complexity: {cs.time_complexity} / {cs.space_complexity || 'N/A'}
+                      </div>
+                    )}
+                    {cs.feedback && (
+                      <div className="text-[11px] text-[var(--text-secondary)]">{cs.feedback}</div>
+                    )}
+                    <pre className="p-2 rounded-lg bg-[#0b1120] text-slate-200 font-mono text-[10px] overflow-x-auto max-h-36">
+                      <code>{cs.source_code}</code>
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {selectedDetail.proctoring_events.length > 0 && (
               <div className="space-y-1">

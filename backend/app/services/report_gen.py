@@ -158,7 +158,8 @@ async def generate_final_report(
     avg_prob = _avg(prob_scores, avg_depth)
     avg_behav = _avg(behav_scores, avg_comm)
 
-    coding_scores = [float(c["score"]) / 10.0 for c in (coding_submissions or []) if c.get("score") is not None]
+    coding_list = [c for c in (coding_submissions or []) if c.get("locked", True)]
+    coding_scores = [float(c["score"]) / 10.0 for c in coding_list if c.get("score") is not None]
     avg_coding = _avg(coding_scores, avg_tech if pos_meta["is_coding_role"] else 0.0)
 
     cat_scores_100 = {
@@ -176,7 +177,45 @@ async def generate_final_report(
         1,
     )
     band = get_performance_band(overall)
-    coding_str = json.dumps(coding_submissions or [])[:2500]
+    coding_str = json.dumps(coding_list)[:3500]
+
+    # Build structured Coding & Problem-Solving section directly from verified DB submissions
+    coding_evaluations_structured = []
+    for c in coding_list:
+        ai_eval = c.get("ai_evaluation") or {}
+        if isinstance(ai_eval, str):
+            try:
+                ai_eval = json.loads(ai_eval)
+            except Exception:
+                ai_eval = {}
+        passed_c = int(c.get("passed_cases") or 0)
+        total_c = int(c.get("total_cases") or 0)
+        coding_evaluations_structured.append({
+            "problem_id": c.get("problem_id"),
+            "problem_title": c.get("problem_title") or "Coding Problem",
+            "problem_statement": c.get("problem_statement") or "",
+            "language": c.get("language") or "python",
+            "source_code": c.get("source_code") or "",
+            "passed_cases": passed_c,
+            "total_cases": total_c,
+            "failed_cases": max(0, total_c - passed_c),
+            "execution_time_ms": c.get("execution_time_ms"),
+            "memory_used_kb": c.get("memory_used_kb"),
+            "compile_error": c.get("compile_error") or "",
+            "stderr": c.get("stderr") or "",
+            "score": c.get("score"),
+            "algorithm_correctness": ai_eval.get("algorithm_correctness") or c.get("feedback") or "Evaluated.",
+            "time_complexity": c.get("time_complexity") or ai_eval.get("time_complexity") or "N/A",
+            "space_complexity": c.get("space_complexity") or ai_eval.get("space_complexity") or "N/A",
+            "code_quality": ai_eval.get("code_quality") or "Reviewed for readability and structure.",
+            "strengths": ai_eval.get("strengths") or [],
+            "mistakes_and_missing_edge_cases": ai_eval.get("mistakes_and_missing_edge_cases") or [],
+            "expected_approach": ai_eval.get("expected_approach") or "",
+            "optimized_solution": ai_eval.get("optimized_solution") or "",
+            "recommended_practice_questions": ai_eval.get("recommended_practice_questions") or [],
+            "feedback": c.get("feedback") or ai_eval.get("feedback") or "",
+            "submitted_at": c.get("submitted_at"),
+        })
 
     prompt = REPORT_PROMPT.format(
         name=candidate_name,
@@ -210,6 +249,8 @@ async def generate_final_report(
         "problem_solving_score": avg_prob,
         "communication_score": avg_comm,
         "depth_score": avg_depth,
+        "coding_score": round(avg_coding * 10, 1),
+        "coding_evaluations": coding_evaluations_structured,
         "practice_disclaimer": "These scores are AI interview-practice feedback, not an automated hiring decision.",
     }
 

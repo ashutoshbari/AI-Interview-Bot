@@ -4,6 +4,7 @@ import { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Image from 'next/image';
 import { getReport, getPdfUrl, Report } from '@/lib/api';
+import CodingEvaluationSection from '@/components/coding/CodingEvaluationSection';
 
 const REC_CONFIG: Record<
   string,
@@ -371,6 +372,9 @@ function ReportContent() {
         <SmallScoreGauge score={probScore} label="Problem Solving" />
         <SmallScoreGauge score={commScore} label="Communication" />
       </div>
+
+      {/* Coding & Problem-Solving Section */}
+      <CodingEvaluationSection evaluations={report.coding_evaluations} />
 
       {/* Demonstrated Strengths & Targeted Upskilling Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

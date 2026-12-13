@@ -44,10 +44,39 @@ class MockProvider:
 
         combined = (system_prompt + " " + user_prompt).lower()
 
+        # ── 1b. Coding Submission Evaluator ──────────────────────────────────
+        if "algorithm_correctness" in combined or "candidate source code:" in combined:
+            import re as _re
+            m = _re.search(r"test cases passed:\s*(\d+)/(\d+)", combined)
+            passed_c, total_c = (int(m.group(1)), int(m.group(2))) if m else (0, 2)
+            has_compile_err = "compilation error: none" not in combined and "compilation error:" in combined
+            if has_compile_err:
+                score_val = 12
+                corr = "Compilation error prevented execution."
+            elif total_c > 0:
+                score_val = round(20 + (passed_c / total_c) * 70, 1)
+                corr = f"Passed {passed_c}/{total_c} test cases."
+            else:
+                score_val = 45
+                corr = "Static evaluation completed."
+            parsed = {
+                "score": score_val,
+                "algorithm_correctness": corr,
+                "time_complexity": "O(n)",
+                "space_complexity": "O(n)",
+                "code_quality": "Clean function signature and readable structure.",
+                "strengths": ["Selected an appropriate data structure"] if passed_c > 0 else ["Attempted problem setup"],
+                "mistakes_and_missing_edge_cases": [] if passed_c == total_c else ["Check edge cases such as empty inputs or duplicates."],
+                "expected_approach": "Use a single-pass hash map or sliding window for optimal O(n) runtime.",
+                "optimized_solution": "def solve(): pass",
+                "recommended_practice_questions": ["Subarray Sum Equals K", "Group Anagrams"],
+                "feedback": f"{corr} Review time complexity and boundary conditions.",
+            }
+
         # ── 1. Resume Summarizer ─────────────────────────────────────────────
         # summarizer.py system: "You are a professional recruiting assistant…"
         # summarizer.py user:   contains "Resume Text:"
-        if "recruit" in combined or "resume text:" in combined:
+        elif "recruit" in combined or "resume text:" in combined:
             parsed = {
                 "skills": ["Python", "FastAPI", "React", "SQL", "Docker", "Machine Learning"],
                 "experience_years": 4,

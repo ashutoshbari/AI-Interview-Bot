@@ -35,7 +35,11 @@ STAGE_PROGRESSION = [
 ]
 
 
-def _determine_stage(history: list) -> tuple[str, str]:
+def _determine_stage(
+    history: list,
+    is_coding_role: bool = True,
+    enable_coding: bool = True,
+) -> tuple[str, str]:
     """
     Determine the current interview stage based on number of answered questions.
     Returns (stage_key, display_name).
@@ -48,6 +52,9 @@ def _determine_stage(history: list) -> tuple[str, str]:
             current_stage = stage
         else:
             break
+
+    if current_stage[0] == "coding" and (not enable_coding or not is_coding_role):
+        return "debugging", "Real-World Scenarios & Debugging"
 
     return current_stage[0], current_stage[1]
 
@@ -279,7 +286,8 @@ STAGE_INSTRUCTIONS = {
         "Ask one clear, practical technical question tailored to their experience level and the core technologies on their resume or JD."
     ),
     "coding": (
-        "Ask a practical coding or algorithmic problem-solving question relevant to their primary language, focusing on approach, edge cases, and complexity."
+        "Introduce a practical coding exercise naturally, briefly explain the problem and expected output, "
+        "and invite the candidate to select their preferred language in the coding editor."
     ),
     "debugging": (
         "Present a realistic production debugging or performance degradation scenario tied to their stack and ask how they would investigate and fix it."

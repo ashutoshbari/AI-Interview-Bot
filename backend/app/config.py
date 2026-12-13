@@ -40,8 +40,15 @@ class Settings(BaseSettings):
     JWT_EXPIRY_HOURS: int = 12
 
     # ── Sandboxed Code Execution & Private Storage ────────────────────────────
+    ENABLE_CODING_INTERVIEW: bool = True
     CODE_RUNNER_URL: str = ""
     CODE_RUNNER_API_KEY: str = ""
+    JUDGE0_API_URL: str = "https://ce.judge0.com"
+    JUDGE0_API_KEY: str = ""
+    JUDGE0_API_HOST: str = ""
+    CODE_EXECUTION_TIMEOUT_SEC: float = 8.0
+    CODE_MEMORY_LIMIT_KB: int = 262144
+    CODE_RATE_LIMIT_PER_MIN: int = 25
     S3_BUCKET: str = ""
     S3_ENDPOINT_URL: str = ""
     S3_ACCESS_KEY_ID: str = ""

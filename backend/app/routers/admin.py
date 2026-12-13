@@ -210,6 +210,7 @@ async def get_candidate_admin_detail(
     import json
     from app.models.interview import Interview
     from app.models.platform import JobDescription, ProctoringEvent, RecordingMetadata, ResumeExtraction
+    from app.services.coding_integration import get_coding_submissions_for_candidate
 
     res = await db.execute(select(Candidate).where(Candidate.id == candidate_id))
     cand = res.scalar_one_or_none()
@@ -247,6 +248,7 @@ async def get_candidate_admin_detail(
         {"id": r.id, "storage_key": r.storage_key, "duration_seconds": r.duration_seconds, "deletion_requested": r.deletion_requested}
         for r in rec_res.scalars().all()
     ]
+    coding_subs = await get_coding_submissions_for_candidate(db, candidate_id)
 
     return {
         "candidate": {
@@ -265,6 +267,7 @@ async def get_candidate_admin_detail(
         "resume_extraction": json.loads(ext.structured_json) if (ext and ext.structured_json) else None,
         "jd_analysis": json.loads(jd.extracted_json) if (jd and jd.extracted_json) else None,
         "transcript": transcript,
+        "coding_submissions": coding_subs,
         "proctoring_events": proctoring,
         "recordings": recordings,
     }

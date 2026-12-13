@@ -48,12 +48,41 @@ export interface EvaluationResponse {
 export type StrengthItem = string | { title: string; detail: string };
 export type UpskillingItem = string | { topic: string; resource: string; priority?: string };
 
+export interface CodingEvaluationItem {
+    problem_id?: string;
+    problem_title: string;
+    problem_statement?: string;
+    language: string;
+    source_code: string;
+    passed_cases: number;
+    total_cases: number;
+    failed_cases: number;
+    execution_time_ms?: number | null;
+    memory_used_kb?: number | null;
+    compile_error?: string;
+    stderr?: string;
+    score?: number | null;
+    algorithm_correctness: string;
+    time_complexity: string;
+    space_complexity: string;
+    code_quality: string;
+    strengths: string[];
+    mistakes_and_missing_edge_cases: string[];
+    expected_approach: string;
+    optimized_solution: string;
+    recommended_practice_questions: string[];
+    feedback: string;
+    submitted_at?: string | null;
+}
+
 export interface Report {
     overall_score?: number;
     technical_score: number;
     problem_solving_score: number;
     communication_score: number;
     depth_score?: number;
+    coding_score?: number;
+    coding_evaluations?: CodingEvaluationItem[];
     strengths: StrengthItem[];
     weaknesses: StrengthItem[];
     improvement_plan: string[];
@@ -160,6 +189,116 @@ export interface AvatarCapabilitiesResponse {
     recommended_mode: 'liveavatar' | 'simli' | 'studio';
 }
 
+export type CodingLanguage =
+    | 'python'
+    | 'java'
+    | 'c'
+    | 'cpp'
+    | 'javascript'
+    | 'typescript'
+    | 'csharp'
+    | 'go'
+    | 'php'
+    | 'sql';
+
+export interface CodingLanguageMeta {
+    label: string;
+    monaco: string;
+    ext: string;
+    judge0_id: number;
+}
+
+export interface CodingTestCase {
+    input: string;
+    expected: string;
+    hidden?: boolean;
+}
+
+export interface CodingProblem {
+    id: string;
+    title: string;
+    category: string;
+    difficulty: string;
+    statement: string;
+    constraints: string[];
+    sample_input: string;
+    sample_output: string;
+    sample_test_cases: CodingTestCase[];
+    hidden_test_count: number;
+    starter_code: Record<string, string>;
+}
+
+export interface CodingRoundBootstrap {
+    active: boolean;
+    already_submitted?: boolean;
+    submission_id?: number;
+    status: string;
+    locked: boolean;
+    language: string;
+    source_code: string;
+    problem: CodingProblem;
+    supported_languages: string[];
+    language_metadata: Record<string, CodingLanguageMeta>;
+}
+
+export interface CodeTestResult {
+    case_index: number;
+    hidden: boolean;
+    input: string;
+    expected: string;
+    actual: string;
+    passed: boolean;
+    status: string;
+    error?: string;
+    time_ms?: number | null;
+    memory_kb?: number | null;
+}
+
+export interface CodeRunResponse {
+    sandbox_available: boolean;
+    sandbox_configured: boolean;
+    execution_mode: string;
+    status: string;
+    status_description?: string;
+    stdout: string;
+    stderr: string;
+    compile_error: string;
+    passed_cases?: number;
+    total_cases?: number;
+    execution_time_ms?: number | null;
+    memory_used_kb?: number | null;
+    time_ms?: number | null;
+    memory_kb?: number | null;
+    test_results?: CodeTestResult[];
+}
+
+export interface CodeSubmitResponse {
+    already_submitted: boolean;
+    message: string;
+    submission_id: number;
+    candidate_id: number;
+    problem_id: string;
+    problem_title: string;
+    language: string;
+    source_code: string;
+    stdout: string;
+    stderr: string;
+    compile_error: string;
+    test_results: CodeTestResult[];
+    passed_cases: number;
+    total_cases: number;
+    execution_time_ms?: number | null;
+    memory_used_kb?: number | null;
+    time_complexity: string;
+    space_complexity: string;
+    score?: number | null;
+    feedback: string;
+    status: string;
+    locked: boolean;
+    submitted_at?: string | null;
+    ai_evaluation?: Record<string, unknown>;
+}
+
 export interface SimliSessionResponse {
     mode: 'SIMLI';
     session_token: string;
@@ -173,6 +312,8 @@ export interface SimliSessionResponse {
     opening_question: string | null;
     question_order: number | null;
     is_completed: boolean;
+    enable_coding_interview?: boolean;
+    coding_round?: CodingRoundBootstrap | null;
 }
 
 export interface StudioBootstrapResponse {
@@ -187,6 +328,8 @@ export interface StudioBootstrapResponse {
     opening_question: string | null;
     question_order: number | null;
     is_completed: boolean;
+    enable_coding_interview?: boolean;
+    coding_round?: CodingRoundBootstrap | null;
 }
 
 export interface TtsVisemeEvent {
@@ -220,6 +363,8 @@ export interface AvatarSessionResponse {
     opening_question: string | null;
     question_order: number | null;
     is_completed?: boolean;
+    enable_coding_interview?: boolean;
+    coding_round?: CodingRoundBootstrap | null;
 }
 
 export interface DeepgramTokenResponse {
@@ -236,6 +381,7 @@ export interface AnanyaMetaPayload {
     clarification: boolean;
     is_interview_complete: boolean;
     spoken_text: string;
+    coding_round?: CodingRoundBootstrap | null;
     evaluation?: {
         technical_score: number;
         clarity_score: number;
@@ -468,6 +614,8 @@ export async function streamAnanyaCompletion(
         questionOrder?: number;
         answerText?: string;
         clarificationOnly?: boolean;
+        codingCompleted?: boolean;
+        codingSubmissionId?: number;
         messages?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
     },
     handlers: {
@@ -488,6 +636,8 @@ export async function streamAnanyaCompletion(
             question_order: params.questionOrder,
             answer_text: params.answerText,
             clarification_only: Boolean(params.clarificationOnly),
+            coding_completed: Boolean(params.codingCompleted),
+            coding_submission_id: params.codingSubmissionId,
             messages: params.messages || [],
             stream: true,
         }),
@@ -663,6 +813,93 @@ export async function streamAnanyaCompletion(
 
     export function getPdfUrlByToken(token: string): string {
         return `${API_BASE}/api/reports/token/${token}/pdf`;
+    }
+
+    // ── Live Coding Round API Methods ──────────────────────────────────────────
+
+    export async function startCodingRound(params: {
+        candidateId?: number;
+        secureToken?: string;
+        problemId?: string;
+        questionOrder?: number;
+    }): Promise<CodingRoundBootstrap> {
+        const response = await api.post<CodingRoundBootstrap>('/api/coding/start', {
+            candidate_id: params.candidateId,
+            secure_token: params.secureToken,
+            problem_id: params.problemId,
+            question_order: params.questionOrder,
+        });
+        return response.data;
+    }
+
+    export async function getCodingState(params: {
+        candidateId?: number;
+        secureToken?: string;
+    }): Promise<{ enabled: boolean; active_round: CodingRoundBootstrap | null; submissions: CodeSubmitResponse[] }> {
+        const response = await api.get('/api/coding/state', {
+            params: {
+                candidate_id: params.candidateId,
+                secure_token: params.secureToken,
+            },
+        });
+        return response.data;
+    }
+
+    export async function saveCodeDraft(params: {
+        candidateId?: number;
+        secureToken?: string;
+        problemId: string;
+        language: string;
+        sourceCode: string;
+    }): Promise<{ saved: boolean; locked: boolean; submission_id: number }> {
+        const response = await api.post('/api/coding/draft', {
+            candidate_id: params.candidateId,
+            secure_token: params.secureToken,
+            problem_id: params.problemId,
+            language: params.language,
+            source_code: params.sourceCode,
+        });
+        return response.data;
+    }
+
+    export async function runCodingCode(params: {
+        candidateId?: number;
+        secureToken?: string;
+        problemId: string;
+        language: string;
+        sourceCode: string;
+        stdin?: string;
+        customInputMode?: boolean;
+    }): Promise<CodeRunResponse> {
+        const response = await api.post<CodeRunResponse>('/api/coding/run', {
+            candidate_id: params.candidateId,
+            secure_token: params.secureToken,
+            problem_id: params.problemId,
+            language: params.language,
+            source_code: params.sourceCode,
+            stdin: params.stdin ?? '',
+            custom_input_mode: Boolean(params.customInputMode),
+        });
+        return response.data;
+    }
+
+    export async function submitCodingSolution(params: {
+        candidateId?: number;
+        secureToken?: string;
+        problemId: string;
+        language: string;
+        sourceCode: string;
+        idempotencyKey?: string;
+    }): Promise<CodeSubmitResponse> {
+        const response = await api.post<CodeSubmitResponse>('/api/coding/submit', {
+            candidate_id: params.candidateId,
+            secure_token: params.secureToken,
+            problem_id: params.problemId,
+            language: params.language,
+            source_code: params.sourceCode,
+            idempotency_key: params.idempotencyKey,
+        });
+        return response.data;
     }
 
     export default api;
