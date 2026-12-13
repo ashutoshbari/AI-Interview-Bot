@@ -45,6 +45,7 @@ export default function InterviewPreparationHubPage() {
           <Link
             key={article.slug}
             href={`/interview-preparation/${article.slug}`}
+            aria-label={article.title}
             className="glass-card p-6 border border-[var(--border)] hover:border-[var(--border-focus)] transition-all flex flex-col justify-between gap-4 group"
           >
             <div className="space-y-2.5">

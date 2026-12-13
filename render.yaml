@@ -42,6 +42,18 @@ services:
         sync: false
       - key: INTERVIEWER_EMAIL
         sync: false
+      - key: EMAIL_RELAY_SECRET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: JWT_SECRET
+        sync: false
       - key: SIMLI_API_KEY
         sync: false
       - key: SIMLI_FACE_ID

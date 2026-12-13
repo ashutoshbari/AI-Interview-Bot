@@ -63,8 +63,8 @@ export default function Header() {
           </div>
         </Link>
 
-        {/* Center: Desktop Nav Pills (hidden on mobile) */}
-        <nav className="hidden md:flex items-center gap-1 bg-[var(--surface-hover)] p-1 rounded-full border border-[var(--border)]">
+        {/* Center: Desktop Nav Pills (hidden on mobile/tablet) */}
+        <nav className="hidden lg:flex items-center gap-1 bg-[var(--surface-hover)] p-1 rounded-full border border-[var(--border)]">
           {navItems.map((item) => {
             const isActive =
               item.href === '/'
@@ -92,17 +92,17 @@ export default function Header() {
           
           <Link
             href="/#start-interview-form"
-            className="hidden sm:inline-flex btn-primary text-xs px-4 sm:px-5 py-2 sm:py-2.5 rounded-full font-bold shadow-lg items-center gap-2 shrink-0"
+            className="hidden sm:inline-flex btn-primary text-xs px-4 sm:px-5 py-2 sm:py-2.5 rounded-full font-bold shadow-lg items-center gap-2 shrink-0 whitespace-nowrap"
           >
             <span>Start AI Interview</span>
           </Link>
 
-          {/* Mobile Menu Button (thumb-friendly 44px) */}
+          {/* Mobile/Tablet Menu Button (thumb-friendly 44px) */}
           <button
             type="button"
             onClick={() => setMobileMenuOpen((prev) => !prev)}
             aria-label="Toggle mobile menu"
-            className="md:hidden w-11 h-11 rounded-xl bg-[var(--surface-hover)] border border-[var(--border)] flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] transition-colors focus:outline-none"
+            className="lg:hidden w-11 h-11 rounded-xl bg-[var(--surface-hover)] border border-[var(--border)] flex items-center justify-center text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] transition-colors focus:outline-none"
           >
             {mobileMenuOpen ? (
               <span className="text-lg font-bold">✕</span>
@@ -116,7 +116,7 @@ export default function Header() {
 
       {/* ── Mobile Navigation Drawer / Bottom Sheet ── */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 md:hidden animate-fade-in">
+        <div className="fixed inset-0 z-50 lg:hidden animate-fade-in">
           {/* Backdrop */}
           <div
             className="fixed inset-0 bg-black/60 backdrop-blur-md transition-opacity"

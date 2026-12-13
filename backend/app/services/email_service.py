@@ -124,10 +124,16 @@ def _send_via_email_relay(
     if not relay_url or not secret:
         return None
 
-    sig = hmac.new(secret.encode("utf-8"), f"{to}:{subject}".encode("utf-8"), hashlib.sha256).hexdigest()
+    clean_to = (to or "").strip()
+    clean_subject = (subject or "").strip()
+    sig = hmac.new(
+        secret.encode("utf-8"),
+        f"{clean_to}:{clean_subject}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
     payload: Dict[str, Any] = {
-        "to": to,
-        "subject": subject,
+        "to": clean_to,
+        "subject": clean_subject,
         "html": html_body,
         "text": text_body or "",
         "sig": sig,

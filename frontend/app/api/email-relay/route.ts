@@ -39,8 +39,18 @@ export async function POST(request: Request) {
             return NextResponse.json({ success: false, error: 'Missing required email fields.' }, { status: 400 });
         }
 
+        if (!getRelaySecret()) {
+            return NextResponse.json(
+                {
+                    success: false,
+                    error: 'Email relay is not configured on the frontend server (set EMAIL_RELAY_SECRET or MAIL_PASSWORD in Vercel env).',
+                },
+                { status: 503 }
+            );
+        }
+
         if (!verifySignature(to, subject, sig)) {
-            return NextResponse.json({ success: false, error: 'Unauthorized relay request.' }, { status: 401 });
+            return NextResponse.json({ success: false, error: 'Unauthorized relay request (signature mismatch).' }, { status: 401 });
         }
 
         const attachment =
