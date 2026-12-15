@@ -296,6 +296,7 @@ export default function LiveAvatarStage({
     const simliEchoGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const simliSpeakMinEndAtRef = useRef<number>(0);
     const simliStreamingDoneRef = useRef<boolean>(true);
+    const simliTurnActiveRef = useRef<boolean>(false);
     const simliRemainingMsRef = useRef<number>(0);
     const transcriptScrollRef = useRef<HTMLDivElement | null>(null);
     const sessionRef = useRef<LiveAvatarSession | null>(null);
@@ -441,7 +442,11 @@ export default function LiveAvatarStage({
         ttsAbortRef.current?.abort();
         ttsAbortRef.current = null;
         pendingAudioUnlockRef.current = null;
+        simliTurnActiveRef.current = false;
         simliAudioFallbackActiveRef.current = false;
+        if (simliAudioRef.current) {
+            simliAudioRef.current.muted = true;
+        }
         if (simliAudioWatchdogRef.current) {
             clearTimeout(simliAudioWatchdogRef.current);
             simliAudioWatchdogRef.current = null;
@@ -507,6 +512,7 @@ export default function LiveAvatarStage({
             const finishSpeaking = () => {
                 if (sessionEpochRef.current !== epoch || completionTriggeredRef.current) return;
                 if (fsmRef.current === 'AI_SPEAKING') {
+                    simliTurnActiveRef.current = false;
                     transitionFSM('LISTENING');
                     simliEchoGuardTimerRef.current = setTimeout(() => {
                         simliEchoGuardTimerRef.current = null;
@@ -639,6 +645,7 @@ export default function LiveAvatarStage({
                     simliAudioWatchdogRef.current = null;
                 }
                 if (fsmRef.current === 'AI_SPEAKING') {
+                    simliTurnActiveRef.current = false;
                     transitionFSM('LISTENING');
                     simliEchoGuardTimerRef.current = setTimeout(() => {
                         simliEchoGuardTimerRef.current = null;
@@ -783,6 +790,7 @@ export default function LiveAvatarStage({
 
                 let streamStopped = false;
                 let paceTimer: ReturnType<typeof setTimeout> | null = null;
+                simliTurnActiveRef.current = true;
                 simliStreamingDoneRef.current = false;
                 simliRemainingMsRef.current = durationMs;
                 simliStreamCancelRef.current = () => {
@@ -1426,7 +1434,9 @@ export default function LiveAvatarStage({
                         simliClientRef.current = simli;
 
                         simli.on('speaking', () => {
-                            if (sessionEpochRef.current !== epoch) return;
+                            if (sessionEpochRef.current !== epoch || !simliTurnActiveRef.current) {
+                                return;
+                            }
                             clearTurnTimers();
                             setSttPaused(true);
                             transitionFSM('AI_SPEAKING');
@@ -1460,6 +1470,7 @@ export default function LiveAvatarStage({
                                 simliTurnTimerRef.current = null;
                             }
                             if (fsmRef.current === 'AI_SPEAKING') {
+                                simliTurnActiveRef.current = false;
                                 transitionFSM('LISTENING');
                                 if (simliEchoGuardTimerRef.current) {
                                     clearTimeout(simliEchoGuardTimerRef.current);
@@ -1978,6 +1989,8 @@ export default function LiveAvatarStage({
 
     const handleInterruptToSpeak = useCallback(() => {
         if (fsmRef.current !== 'AI_SPEAKING') return;
+        clearTurnTimers();
+        pendingReplayTextRef.current = null;
         completionAbortRef.current?.abort();
         completionAbortRef.current = null;
         stopStudioSpeech();
@@ -1986,10 +1999,10 @@ export default function LiveAvatarStage({
         } catch {
             // Ignore
         }
-        setSttPaused(isMutedRef.current);
         transitionFSM('LISTENING');
+        setSttPaused(isMutedRef.current);
         scheduleIdleCheckIn();
-    }, [scheduleIdleCheckIn, setSttPaused, stopStudioSpeech, transitionFSM]);
+    }, [clearTurnTimers, scheduleIdleCheckIn, setSttPaused, stopStudioSpeech, transitionFSM]);
 
     const handleToggleManualRecording = useCallback(async () => {
         const stt = studioSttRef.current;
@@ -2068,6 +2081,7 @@ export default function LiveAvatarStage({
             if (!text || fsmRef.current === 'THINKING' || fsmRef.current === 'COMPLETED') return;
             clearTurnTimers();
             if (fsmRef.current === 'AI_SPEAKING') {
+                pendingReplayTextRef.current = null;
                 completionAbortRef.current?.abort();
                 stopStudioSpeech();
                 try {
