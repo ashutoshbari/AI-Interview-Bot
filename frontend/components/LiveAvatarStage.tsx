@@ -323,6 +323,10 @@ export default function LiveAvatarStage({
     const sessionEpochRef = useRef(0);
     const simliAudioWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const simliAudioFallbackActiveRef = useRef<boolean>(false);
+    const aiSpeakStartedAtRef = useRef<number>(0);
+    const bargeInFramesRef = useRef<number>(0);
+    const interruptedByVoiceRef = useRef<boolean>(false);
+    const interruptBotNowRef = useRef<() => void>(() => {});
     const lastSpokenTextRef = useRef<string>('');
     const pendingReplayTextRef = useRef<string | null>(null);
     const speakReplyRef = useRef<(text: string) => void>(() => {});
@@ -340,6 +344,11 @@ export default function LiveAvatarStage({
     >(async () => {});
 
     const transitionFSM = useCallback((next: InterviewFSMState) => {
+        if (next === 'AI_SPEAKING' && fsmRef.current !== 'AI_SPEAKING') {
+            aiSpeakStartedAtRef.current = performance.now();
+            bargeInFramesRef.current = 0;
+            interruptedByVoiceRef.current = false;
+        }
         setFsm((prev) => {
             if (!canTransitionFSM(prev, next)) {
                 return prev;
@@ -575,6 +584,8 @@ export default function LiveAvatarStage({
                     if (audioUnlockCtxRef.current && audioUnlockCtxRef.current.state === 'suspended') {
                         await audioUnlockCtxRef.current.resume().catch(() => {});
                     }
+                    aiSpeakStartedAtRef.current = performance.now();
+                    bargeInFramesRef.current = 0;
                     await audio.play();
                     setAudioBlockedSafe(false);
                     pendingReplayTextRef.current = null;
@@ -790,6 +801,8 @@ export default function LiveAvatarStage({
 
                 let streamStopped = false;
                 let paceTimer: ReturnType<typeof setTimeout> | null = null;
+                aiSpeakStartedAtRef.current = performance.now();
+                bargeInFramesRef.current = 0;
                 simliTurnActiveRef.current = true;
                 simliStreamingDoneRef.current = false;
                 simliRemainingMsRef.current = durationMs;
@@ -951,6 +964,34 @@ export default function LiveAvatarStage({
             }
             return micStreamRef.current;
         },
+        onFrameProcessed: (probs, frame) => {
+            if (isMutedRef.current || fsmRef.current !== 'AI_SPEAKING') {
+                bargeInFramesRef.current = 0;
+                return;
+            }
+            // Wait 550ms after playback begins so hardware AEC adapts before checking barge-in
+            if (performance.now() - aiSpeakStartedAtRef.current < 550) {
+                bargeInFramesRef.current = 0;
+                return;
+            }
+            if (probs.isSpeech < 0.78) {
+                bargeInFramesRef.current = Math.max(0, bargeInFramesRef.current - 1);
+                return;
+            }
+            let sumSq = 0;
+            for (let i = 0; i < frame.length; i++) {
+                sumSq += frame[i] * frame[i];
+            }
+            const rms = Math.sqrt(sumSq / Math.max(1, frame.length));
+            if (rms >= 0.025) {
+                bargeInFramesRef.current += 1;
+                if (bargeInFramesRef.current >= 5) {
+                    interruptBotNowRef.current();
+                }
+            } else {
+                bargeInFramesRef.current = Math.max(0, bargeInFramesRef.current - 1);
+            }
+        },
         onSpeechStart: () => {
             if (isMutedRef.current) return;
             if (fsmRef.current === 'LISTENING') {
@@ -962,18 +1003,59 @@ export default function LiveAvatarStage({
             }
         },
         onSpeechEnd: async (audioFloat32: Float32Array) => {
+            const wasVoiceBargeIn = interruptedByVoiceRef.current;
+            interruptedByVoiceRef.current = false;
             setHandsFreeVoiceActive(false);
             if (fsmRef.current !== 'LISTENING' || isMutedRef.current) return;
             if (!audioFloat32 || audioFloat32.length < 4800) return;
+
+            if (wasVoiceBargeIn && pauseTimerRef.current) {
+                clearTimeout(pauseTimerRef.current);
+                pauseTimerRef.current = null;
+            }
 
             // Give browser Web Speech a brief window to deliver any in-flight transcript
             await new Promise((resolve) => setTimeout(resolve, 320));
             if (fsmRef.current !== 'LISTENING' || isMutedRef.current) return;
 
-            const webSpeechHasText = Boolean(
-                committedTextRef.current.trim() || interimTextRef.current.trim()
-            );
-            if (webSpeechHasText) return;
+            const webSpeechText = [
+                committedTextRef.current.trim(),
+                interimTextRef.current.trim(),
+            ]
+                .filter(Boolean)
+                .join(' ')
+                .trim();
+
+            if (webSpeechText && !wasVoiceBargeIn) return;
+
+            if (wasVoiceBargeIn && pauseTimerRef.current) {
+                clearTimeout(pauseTimerRef.current);
+                pauseTimerRef.current = null;
+            }
+
+            const submitVoiceText = (text: string) => {
+                if (pauseTimerRef.current) {
+                    clearTimeout(pauseTimerRef.current);
+                    pauseTimerRef.current = null;
+                }
+                committedTextRef.current = '';
+                interimTextRef.current = '';
+                setCommittedUtterance('');
+                setLiveInterim('');
+                setTranscripts((prev) => [
+                    ...prev,
+                    {
+                        id: `candidate-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        speaker: 'candidate',
+                        text,
+                        timestamp: new Date().toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                        }),
+                    },
+                ]);
+                void runAnanyaTurnRef.current(text);
+            };
 
             // Compute RMS to ignore soft background clicks
             let sumSq = 0;
@@ -981,30 +1063,26 @@ export default function LiveAvatarStage({
                 sumSq += audioFloat32[i] * audioFloat32[i];
             }
             const rms = Math.sqrt(sumSq / audioFloat32.length);
-            if (rms < 0.012) return;
+            if (rms < 0.012) {
+                if (wasVoiceBargeIn && webSpeechText) {
+                    submitVoiceText(webSpeechText);
+                }
+                return;
+            }
 
             setTranscribingManual(true);
             try {
                 const wavBlob = encodeFloat32Wav(audioFloat32, 16000);
                 const res = await transcribeAudio(wavBlob);
-                const spoken = (res?.text || '').trim();
+                const spoken = (res?.text || '').trim() || (wasVoiceBargeIn ? webSpeechText : '');
                 if (spoken && fsmRef.current === 'LISTENING') {
-                    setTranscripts((prev) => [
-                        ...prev,
-                        {
-                            id: `candidate-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                            speaker: 'candidate',
-                            text: spoken,
-                            timestamp: new Date().toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                            }),
-                        },
-                    ]);
-                    void runAnanyaTurnRef.current(spoken);
+                    submitVoiceText(spoken);
                 }
             } catch (vadTranscribeErr) {
                 console.warn('Hands-free speech transcription skipped:', vadTranscribeErr);
+                if (wasVoiceBargeIn && webSpeechText && fsmRef.current === 'LISTENING') {
+                    submitVoiceText(webSpeechText);
+                }
             } finally {
                 setTranscribingManual(false);
             }
@@ -1987,22 +2065,39 @@ export default function LiveAvatarStage({
         });
     }, []);
 
+    const triggerInterrupt = useCallback(
+        (byVoice: boolean = false) => {
+            if (fsmRef.current !== 'AI_SPEAKING') return;
+            bargeInFramesRef.current = 0;
+            interruptedByVoiceRef.current = byVoice;
+            clearTurnTimers();
+            pendingReplayTextRef.current = null;
+            completionAbortRef.current?.abort();
+            completionAbortRef.current = null;
+            stopStudioSpeech();
+            try {
+                sessionRef.current?.interrupt();
+            } catch {
+                // Ignore
+            }
+            transitionFSM('LISTENING');
+            setSttPaused(isMutedRef.current);
+            if (byVoice) {
+                setHandsFreeVoiceActive(true);
+            } else {
+                scheduleIdleCheckIn();
+            }
+        },
+        [clearTurnTimers, scheduleIdleCheckIn, setSttPaused, stopStudioSpeech, transitionFSM]
+    );
+
     const handleInterruptToSpeak = useCallback(() => {
-        if (fsmRef.current !== 'AI_SPEAKING') return;
-        clearTurnTimers();
-        pendingReplayTextRef.current = null;
-        completionAbortRef.current?.abort();
-        completionAbortRef.current = null;
-        stopStudioSpeech();
-        try {
-            sessionRef.current?.interrupt();
-        } catch {
-            // Ignore
-        }
-        transitionFSM('LISTENING');
-        setSttPaused(isMutedRef.current);
-        scheduleIdleCheckIn();
-    }, [clearTurnTimers, scheduleIdleCheckIn, setSttPaused, stopStudioSpeech, transitionFSM]);
+        triggerInterrupt(false);
+    }, [triggerInterrupt]);
+
+    interruptBotNowRef.current = () => {
+        triggerInterrupt(true);
+    };
 
     const handleToggleManualRecording = useCallback(async () => {
         const stt = studioSttRef.current;
